@@ -28,11 +28,13 @@
 #     statefulset-rabbitmq.yaml), which is the only data service that ships
 #     metrics out of the box.
 #
-# The architecture diagram also lists Redis, MinIO and per-service latency
-# histograms. Those endpoints are *not* implemented yet (doc/tasklist.md Stage 3
-# "Observability Integration"); the commented jobs below are the exact targets
-# to enable once the instrumentation lands, so this file does not have to
-# change shape later.
+# The application endpoints are implemented as of Stage 3 "Observability
+# Integration" (`doc/observability.md`): the API serves `/metrics` on its own port,
+# the vision worker serves `/metrics` on 9100 from its Celery main process, and Redis
+# gets an exporter because it speaks RESP rather than HTTP. The static `redis` and
+# `minio` jobs below are therefore enabled; everything that carries a
+# `prometheus.io/scrape` annotation is discovered by `kubernetes-pods` and needs no
+# entry here.
 #
 # Neither `kubernetes_sd_configs` nor `honor_labels` reference a CRD, so a plain
 # Prometheus server is enough - no Prometheus Operator is required.
@@ -114,19 +116,26 @@ scrape_configs:
         labels:
           component: rabbitmq
 
-  # --- Enable with the Stage 3 instrumentation work -------------------------
-  # - job_name: minio
-  #   metrics_path: /minio/v2/metrics/cluster
-  #   static_configs:
-  #     - targets: ["minio:9000"]
-  #       labels: { component: minio }
-  #
-  # - job_name: redis
-  #   static_configs:
-  #     - targets: ["redis-exporter:9121"]
-  #       labels: { component: redis }
-  #
-  # - job_name: vision-worker
-  #   static_configs:
-  #     - targets: ["vision.cogni-ns.svc.cluster.local:9100"]
-  #       labels: { component: vision }
+  # Redis has no HTTP metrics endpoint; `deployment-redis-exporter.yaml` translates
+  # RESP into Prometheus on 9121. Scraping the Redis pod directly (as the annotation
+  # on the StatefulSet used to suggest) can never succeed.
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+        labels:
+          component: redis
+
+  # MinIO's cluster metrics. Its pod annotation points at the same endpoint, but a
+  # static target here survives a Service rename and makes the intent explicit.
+  - job_name: minio
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - targets: ["minio:9000"]
+        labels:
+          component: minio
+
+  # The vision worker is scraped by `kubernetes-pods` through its pod annotation
+  # (`prometheus.io/port: "9100"`), not here: a static target would pin one replica
+  # and go stale the moment the worker scales, which is exactly when its metrics
+  # matter.
+

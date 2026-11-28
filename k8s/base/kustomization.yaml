@@ -49,6 +49,7 @@ resources:
   - statefulset-postgres.yaml
   - statefulset-rabbitmq.yaml
   - statefulset-redis.yaml
+  - deployment-redis-exporter.yaml
   - statefulset-minio.yaml
   - deployment-api.yaml
   - deployment-camera.yaml

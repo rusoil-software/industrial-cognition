@@ -66,10 +66,11 @@ spec:
         app.kubernetes.io/name: industrial-cognition
         app.kubernetes.io/component: redis
         app.kubernetes.io/part-of: industrial-cognition
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "6379"
-        prometheus.io/path: "/metrics"
+      # Deliberately *no* `prometheus.io/*` annotation here. Redis speaks RESP, not
+      # HTTP: pointing a scrape at this pod's 6379 with `path: /metrics` creates a
+      # target that can never come up, which reads as a broken deployment forever.
+      # `deployment-redis-exporter.yaml` carries the annotation and translates the
+      # RESP port into Prometheus metrics.
     spec:
       serviceAccountName: data-services
       automountServiceAccountToken: false

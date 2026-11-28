@@ -69,15 +69,26 @@ logger = logging.getLogger(__name__)
 COOKIE_NAME = "ic_session"
 
 #: Reachable without a session. `/health` must stay open or Kubernetes probes fail;
-#: `/ui` serves the login form; `/auth/*` is how a session is obtained.
+#: `/ui` serves the login form; `/auth/*` is how a session is obtained. `/metrics` is
+#: scraped by Prometheus from inside the cluster, which cannot present this
+#: deployment's cookie or token; the payload is counters and latencies only, never
+#: cell data. `doc/observability.md` §2.2 records the trade-off.
 PUBLIC_PATHS = frozenset(
-    {"/health", "/auth/login", "/auth/status", "/docs", "/openapi.json", "/redoc"}
+    {
+        "/health",
+        "/auth/login",
+        "/auth/status",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+        "/metrics",
+    }
 )
 
 #: Everything under these prefixes needs a session. Listing *protected* prefixes rather
 #: than exempting individual paths means a newly added endpoint is protected by default,
 #: which is the safe direction for a mistake.
-PROTECTED_PREFIXES = ("/cameras", "/status", "/ws", "/metrics")
+PROTECTED_PREFIXES = ("/cameras", "/status", "/ws")
 
 #: Pinned algorithm, also passed to PyJWT as the decode allow-list.
 ALGORITHM = "HS256"

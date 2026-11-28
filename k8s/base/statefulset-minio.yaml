@@ -150,6 +150,15 @@ spec:
                 secretKeyRef: { name: industrial-cognition-secrets, key: MINIO_SECRET_KEY }
             - name: MINIO_BROWSER_REDIRECT_URL
               value: "https://mvm.example.com/minio"
+            # MinIO guards `/minio/v2/metrics/cluster` with a bearer token unless this
+            # is set. Prometheus here is in-cluster and has no such token, so the
+            # annotated endpoint would answer 403 and the target would sit DOWN with a
+            # valid reason but no way for an operator to read it. `public` exposes the
+            # counter set to anything that can reach port 9000 inside the namespace -
+            # object counts and byte totals, never object data. On a network where that
+            # matters, restrict port 9000 with a NetworkPolicy instead.
+            - name: MINIO_PROMETHEUS_AUTH_TYPE
+              value: "public"
           startupProbe:
             httpGet: { path: /minio/health/live, port: http }
             periodSeconds: 10

@@ -1,0 +1,127 @@
+# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# author : Konstantin Ustiuzhanin
+# date   : 2026-Nov-28
+# ==============================================================================
+#
+# Redis metrics, for Prometheus.
+#
+# Redis does not serve an HTTP metrics endpoint - it speaks RESP on 6379 - so the
+# `prometheus.io` annotation cannot go on the Redis pod itself (it used to, pointing
+# at 6379 with `path: /metrics`, which is an unfixable down target). This exporter
+# speaks RESP to the Redis Service and HTTP to Prometheus on 9121.
+#
+# The metrics that matter here are operational, not application-level: connected
+# clients, evicted keys, and `maxmemory` headroom. The result backend shares this
+# instance with the console's session store, so an eviction storm is the failure mode
+# worth seeing before it hits the UI.
+#
+# The image is a single static binary; `imagePullPolicy: IfNotPresent` means a node
+# that already has it never contacts a registry again.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-exporter
+  namespace: cogni-ns
+  labels:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: redis-exporter
+spec:
+  type: ClusterIP
+  ports:
+    - { name: metrics, port: 9121, targetPort: metrics, protocol: TCP }
+  selector:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: redis-exporter
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-exporter
+  namespace: cogni-ns
+  labels:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: redis-exporter
+    app.kubernetes.io/part-of: industrial-cognition
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: industrial-cognition
+      app.kubernetes.io/component: redis-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: industrial-cognition
+        app.kubernetes.io/component: redis-exporter
+        app.kubernetes.io/part-of: industrial-cognition
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: data-services
+      automountServiceAccountToken: false
+      priorityClassName: industrial-cognition-standard
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        # redis_exporter ships as `nobody` (65534) in the upstream image.
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.66.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--redis.addr=redis://redis:6379"
+            # The exporter reads the password from REDIS_PASSWORD itself; passing it
+            # on the command line would publish it in `kubectl describe pod`.
+            - "--web.listen-address=:9121"
+            # `check-keys` would walk the whole keyspace; for a result backend that is
+            # a latency spike on a shared instance for little extra information.
+            - "--check-keys=false"
+          ports:
+            - { name: metrics, containerPort: 9121, protocol: TCP }
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: industrial-cognition-secrets, key: REDIS_PASSWORD }
+          # The exporter itself has no account on Redis until it connects, so the
+          # probe is an HTTP check on its own listener rather than a Redis ping.
+          readinessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /metrics, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

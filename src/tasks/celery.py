@@ -34,7 +34,11 @@ interval. `doc/vision-pipeline.md` §5 sizes the pool from measured latency.
 from __future__ import annotations
 
 import logging
+import multiprocessing
 import os
+import queue
+import socket
+import time
 from typing import Any
 
 from celery import Celery
@@ -42,6 +46,23 @@ from celery.signals import worker_process_init, worker_ready
 from kombu import Exchange, Queue
 
 logger = logging.getLogger(__name__)
+
+#: Metrics published by the prefork children and applied to the parent's registry.
+#:
+#: Celery runs tasks in child processes (`--concurrency=2` in the deployment), so a
+#: counter incremented while analysing a frame lives in a child's memory. The HTTP
+#: server that Prometheus scrapes lives in the main process. Without a channel
+#: between them the worker would faithfully report "zero frames analysed" forever,
+#: which is worse than reporting nothing.
+#:
+#: The queue is created here, at import, because that happens in the parent *before*
+#: fork: inherited by every child, so no handshake is needed. It is drained on each
+#: scrape (`_drain_metrics`) rather than by a thread of its own.
+METRICS_QUEUE: "multiprocessing.Queue" = multiprocessing.Queue()
+
+#: Port the worker serves `/metrics` on. Must match the pod annotation in
+#: `k8s/base/deployment-vision.yaml` (`prometheus.io/port: "9100"`).
+METRICS_PORT = int(os.getenv("VISION_METRICS_PORT", "9100"))
 
 # Connection settings come from the environment so that the same image runs
 # unchanged under docker-compose (service names `rabbitmq`/`redis`) and under
@@ -178,10 +199,73 @@ def process_frame(self, payload: dict[str, Any]) -> dict[str, Any]:  # noqa: ARG
 
     The worker import is deferred so that merely importing this module (for
     ``celery inspect`` or a CLI) does not pay OpenCV/ONNX Runtime import costs.
+
+    The result is measured here rather than inside `src/vision/worker.py`: that module
+    is the unit under test and must stay free of concerns about how the numbers are
+    published. A failure to record is swallowed - metrics are diagnostics, and a full
+    queue or a closed pipe must never turn a good frame into a failed task.
     """
+    started = time.perf_counter()
     from src.vision.worker import process_frame_payload
 
-    return process_frame_payload(payload)
+    result = process_frame_payload(payload)
+    try:
+        from src.observability.metrics import record_vision_frame
+
+        record_vision_frame(
+            result,
+            time.perf_counter() - started,
+            worker_id=f"{socket.gethostname()}:{os.getpid()}",
+        )
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.debug("could not record metrics for this frame", exc_info=True)
+    return result
+
+
+def _drain_metrics() -> None:
+    """Apply the metrics the child processes published since the last scrape."""
+    from src.observability.registry import REGISTRY
+
+    while True:
+        try:
+            record = METRICS_QUEUE.get_nowait()
+        except queue.Empty:
+            return
+        except (OSError, ValueError):  # pragma: no cover - queue closed at shutdown
+            return
+        REGISTRY.apply(record)
+
+
+@worker_process_init.connect
+def _publish_metrics_to_parent(**_kwargs: Any) -> None:
+    """Route this child's metric mutations through the shared queue.
+
+    Installed per child rather than in the parent: the parent applies the records, so
+    giving it a sink as well would double-count its own numbers.
+    """
+    from src.observability.registry import set_sink
+
+    set_sink(METRICS_QUEUE.put)
+
+
+@worker_ready.connect
+def _start_metrics_server(**_kwargs: Any) -> None:
+    """Serve `/metrics` on the worker's own port, once the worker can take traffic.
+
+    Serving before the worker is ready would let Prometheus record a healthy target
+    for a process that is still connecting to the broker.
+    """
+    try:
+        from src.observability.metrics import VISION_UP, register_worker_metrics
+        from src.observability.registry import REGISTRY
+        from src.observability.server import start_metrics_server
+
+        register_worker_metrics()
+        REGISTRY.add_collector(_drain_metrics)
+        VISION_UP.set(1.0)
+        start_metrics_server(port=METRICS_PORT)
+    except Exception:  # noqa: BLE001 - metrics must not stop the worker
+        logger.exception("could not start the metrics server on port %s", METRICS_PORT)
 
 
 @worker_process_init.connect

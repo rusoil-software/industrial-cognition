@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Response, status
@@ -51,6 +52,16 @@ from src.api.auth import get_settings as auth_settings
 from src.api.realtime import router as realtime_router
 from src.api.stream import router as stream_router
 from src.api.cameras import router as cameras_router
+from src.observability.metrics import (
+    API_INFLIGHT,
+    API_LATENCY,
+    API_REQUESTS,
+    API_UP,
+    refresh_pipeline_metrics,
+    register_api_metrics,
+)
+from src.observability.registry import REGISTRY
+from src.observability.server import metrics_content_type
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -139,6 +150,57 @@ async def require_session(request, call_next):
         # did nothing".
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
+
+
+# --- Prometheus instrumentation --------------------------------------------
+# Registered at import rather than in the lifespan: a scrape can arrive before the
+# pipeline starts, and an empty registry would render as "no metrics" instead of
+# "zero requests". The collector pulls the pipeline snapshot at scrape time, so the
+# pipeline thread never pays for metrics and never blocks on one.
+register_api_metrics()
+REGISTRY.add_collector(lambda: refresh_pipeline_metrics(runtime.pipeline_status()))
+API_UP.set(1.0)
+
+
+@app.middleware("http")
+async def observe_requests(request, call_next):
+    """Count and time every request, labelled by *matched route*.
+
+    The raw path would put a camera id in a label value, which creates one time
+    series per camera and eventually one per id anyone ever requests. The route
+    template (`/cameras/{camera_id}/prompt`) is the stable label; requests that
+    matched no route are labelled `unmatched` so 404 storms are still visible.
+
+    `/metrics` itself is excluded: Prometheus scrapes it every 15 s, and counting
+    the scrape in the request metrics produces a series about the monitoring system
+    rather than about the service.
+    """
+    started = time.perf_counter()
+    API_INFLIGHT.inc()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        API_INFLIGHT.dec()
+        route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+        if route != "/metrics":
+            API_REQUESTS.inc((request.method, route, str(status_code)))
+            API_LATENCY.observe(time.perf_counter() - started, (request.method, route))
+
+
+@app.get("/metrics", tags=["Observability"], include_in_schema=False)
+def metrics() -> Response:
+    """Prometheus exposition for this API process.
+
+    Unauthenticated on purpose: Prometheus scrapes pod IPs from inside the cluster
+    and cannot present the console session. The body carries counters, latencies and
+    one pipeline boolean - no cell data, no prompts, no tokens. `/status` stays
+    protected. See `doc/observability.md` §2.2.
+    """
+    return Response(content=REGISTRY.render(), media_type=metrics_content_type)
+
 
 # Operator UI. Served by the API for the MVP so there is one deployment and no
 # CORS surface; a separate static host can replace this mount later without the

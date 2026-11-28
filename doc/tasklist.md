@@ -416,11 +416,21 @@ below is CPU, and it is enough.*
   API → RabbitMQ → vision worker → Redis task path verified with a real JPEG (0.30 s, 2 detections).
   Six deployment bugs were found and fixed; see `doc/k8s.md` "Live run". Remaining: real camera/OWLv2/Modbus
   hardware, and automated assertions rather than a smoke script.
-* 🟡 Observability Integration: Hook up Prometheus metrics scraping endpoints to all service checkpoints.
-  The Kubernetes side is already in place (`k8s/components/monitoring` scrapes the
-  `prometheus.io/scrape` annotations on every Deployment); what remains is the `/metrics` endpoint itself in
-  the FastAPI app and the vision worker, plus a Redis exporter for `redis_exporter`. The commented jobs in
-  `k8s/components/monitoring/prometheus/prometheus.yml` are the exact targets to enable.
+* ✅ Observability Integration: Prometheus scrape endpoints on every service checkpoint.
+  **Done (2026-11-28).** The API serves `/metrics` on its own port (unauthenticated, see
+  `doc/observability.md` §2.2) with request counters/latency histograms, pipeline
+  counters/rates/latency quantiles copied from the runner snapshot at scrape time, and
+  an in-flight gauge; the Celery vision worker serves `/metrics` on `:9100` from its main
+  process, fed by prefork children through a `multiprocessing.Queue` sink; a
+  `redis_exporter` Deployment translates RESP into `:9121`; MinIO exposes
+  `/minio/v2/metrics/cluster`; the `redis` and `minio` jobs in
+  `k8s/components/monitoring/prometheus/prometheus.yml` are enabled and everything else is
+  discovered by pod annotation. Instrumentation is dependency-free
+  (`src/observability/`, no `prometheus_client`) so the cached image layer survives, and
+  `tests/observability/` (28 cases) pins the exposition format, the snapshot copy and the
+  standalone server. Verified live: all ten Prometheus targets `up`, app samples
+  queryable. Monitoring stays off in the `dev` overlay by design - turn it on with
+  `components: [../../components/monitoring]` when a dashboard is actually needed.
 * 🟡 Deployment Automation: Finalize Helm chart package for production deployment.
   Superseded in practice by the Kustomize overlays (`doc/k8s.md` §1 explains why Helm is deferred); revisit
   only if a Helm-native consumer appears.
