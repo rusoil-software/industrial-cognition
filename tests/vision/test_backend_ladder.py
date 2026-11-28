@@ -59,9 +59,30 @@ def test_the_ladder_names_are_stable():
 
 
 def test_cpu_is_always_accepted(monkeypatch):
+    """An explicit cpu request is served as asked, whether or not torch is installed.
+
+    This assertion used to depend on the machine: torch is present in the development
+    venv and absent in CI, and the ladder reported "torch is not installed" as if a
+    downgrade had happened. Pin the CI condition here so the two cannot drift again.
+    """
+    import src.vision.backend as backend_module
+
+    monkeypatch.setattr(backend_module, "_import_torch", lambda: None)
     device, engine, reason = resolve_device("cpu")
     assert (device, engine) == ("cpu", "cpu")
     assert reason == ""
+
+
+def test_cpu_does_not_import_torch_at_all(monkeypatch):
+    """Asking for the CPU rung must not pay for importing torch - on a GPU-less edge
+    box that import is the difference between a 3 s and a 20 s start."""
+    import src.vision.backend as backend_module
+
+    def _explode():
+        raise AssertionError("resolve_device('cpu') must not import torch")
+
+    monkeypatch.setattr(backend_module, "_import_torch", _explode)
+    assert resolve_device("cpu") == ("cpu", "cpu", "")
 
 
 def test_an_unknown_device_is_treated_as_auto(monkeypatch):

@@ -677,14 +677,19 @@ def resolve_device(requested: Optional[str] = None) -> tuple[str, str, str]:
     if wanted not in DEVICE_CHOICES:
         wanted = "auto"
 
+    # An explicit cpu request is served as asked, so it is answered before torch is
+    # even imported: `reason` documents a downgrade, and there is none here. Reporting
+    # "torch is not installed" for it (as this did) was both a lie about the request
+    # and a test that passed only on machines that had torch.
+    if wanted == "cpu":
+        return "cpu", "cpu", ""
+
     torch = _import_torch()
     if torch is None:
         return "cpu", "cpu", "torch is not installed; the transformers backend cannot run"
 
     cuda_available = bool(torch.cuda.is_available())
 
-    if wanted == "cpu":
-        return "cpu", "cpu", ""
     if wanted in ("cuda", "gpu"):
         if cuda_available:
             return "cuda", "cuda", ""
