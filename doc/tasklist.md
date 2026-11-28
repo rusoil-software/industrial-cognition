@@ -401,7 +401,7 @@ below is CPU, and it is enough.*
   `tests/vision/test_presence.py` pins the eight phases and the wall case. Reference:
   `doc/vision-pipeline.md` §19.2 "Why the confidence floor is 0.05".
 
-### **Stage 3: Polish & Hardening**
+### **Stage 3: Polish & Hardening (COMPLETED)**
 
 * ✅ Operator console: Vue 3 single-page UI (ui/, no build step) served at /ui/ with a
   live MJPEG preview, detection overlays and per-camera cognition tasks (one query per
