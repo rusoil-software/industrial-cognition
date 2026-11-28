@@ -725,6 +725,51 @@ machine still holds both application images. Re-applying the manifests and re-lo
 images puts the stack back with no registry involved. An image that is not on the machine
 at all is the installer's job - `./install.ps1` is the only entry point allowed to pull.
 
+### `-Recreate` refuses to delete data
+
+`minikube delete` removes the node's volumes with it: `data-postgres-0`,
+`data-minio-0`, `data-rabbitmq-0`, `data-redis-0` and the 2 GiB
+`industrial-cognition-model-cache` that holds the 300 MB OWLv2 graph. The flag is
+called `-Recreate`, which reads as "start the node over" rather than "discard the
+database", and the difference is not recoverable from the command line.
+
+So the guard sits in `scripts/cluster-up.ps1`, before the delete:
+
+```
+==> checking what a delete would destroy
+error: recreating the cluster would destroy 5 volume(s) in 'cogni-ns':
+        data-minio-0 (5Gi)
+        data-postgres-0 (2Gi)
+        data-rabbitmq-0 (2Gi)
+        data-redis-0 (1Gi)
+        industrial-cognition-model-cache (2Gi)
+    The cluster was NOT deleted.
+```
+
+It lists every **Bound** claim in `-Namespace` and exits without touching the cluster
+unless `-AllowDataLoss` is also passed. A Pending claim holds nothing and a namespace
+that does not exist yet (a first install) returns no claims at all, so both paths
+proceed without ceremony - the guard only ever stops a delete that has something to
+destroy.
+
+The refusal prints the backup that makes the loss optional:
+
+| Artifact | Command |
+| --- | --- |
+| database | `kubectl -n cogni-ns exec postgres-0 -- pg_dump -U cogni -d cogni_db > cogni_db.sql` |
+| model cache | `kubectl -n cogni-ns cp <vision-pod>:/app/models/owlv2_model.onnx ./owl2_model.onnx` (plus `text_queries.json`) |
+
+Restoring is symmetric: `CREATE DATABASE cogni_db` on a fresh cluster, then pipe the
+dump into `psql`, and copy the two model files back into the volume through a pod that
+mounts it (the Deployment mounts `/app/models` read-only, so `kubectl cp` into the
+running vision pod fails by design).
+
+> [!TIP]
+> Most reasons to reach for `-Recreate` - a bigger node, a stuck control plane, a
+> changed `--gpus` value - do not actually need the data loss. `./console.cmd` restores
+> a stopped cluster, `minikube start -n <N>` grows the node in place, and only a
+> changed `--gpus` genuinely requires re-creating the node container.
+
 ### Why a rebuilt image used to be ignored
 
 Both images keep their tag (`:dev` in the dev overlay), and every Deployment uses

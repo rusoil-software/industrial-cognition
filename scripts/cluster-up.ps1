@@ -37,7 +37,15 @@
     Use only what is already cached on this machine; fail rather than download.
 
 .PARAMETER Recreate
-    Delete the cluster before starting it. Destroys the data in the node.
+    Delete the cluster before starting it. Destroys every volume in the node - the
+    database, the object store and the model cache. Refused while any claim in
+    -Namespace is Bound, unless -AllowDataLoss is also given.
+
+.PARAMETER AllowDataLoss
+    Confirm that the volumes listed by the recreate guard really should be destroyed.
+
+.PARAMETER Namespace
+    Namespace inspected by the recreate guard (default `cogni-ns`).
 
 .PARAMETER SkipMinikube
     Only make sure the Docker engine is up (used by `install.ps1 -SkipCluster`).
@@ -64,6 +72,8 @@ param(
     [int]$Cpus = 8,
     [switch]$Offline,
     [switch]$Recreate,
+    [switch]$AllowDataLoss,
+    [string]$Namespace = "cogni-ns",
     [switch]$SkipMinikube,
     [string]$Gpus = "",
     [int]$DockerTimeoutSeconds = 180,
@@ -204,6 +214,26 @@ if (-not $engine) {
 }
 Good "docker $engine"
 
+# `minikube delete` takes the node's volumes with it: the database, the object store and
+# the 300 MB OWLv2 model cache. The flag that triggers it is called "Recreate", which
+# sounds like "start over", not "delete my data" - so it is guarded here rather than
+# trusted to whoever typed it.
+#
+# Only Bound claims count. A Pending claim holds nothing, and a namespace that does not
+# exist yet (first install) yields no items at all, so both paths proceed normally.
+function Get-DataAtRisk([string]$Namespace) {
+    if (-not (Resolve-NativeExe "kubectl")) { return @() }
+    $json = (Invoke-Native "kubectl" @("-n", $Namespace, "get", "persistentvolumeclaims", "-o", "json")) -join "`n"
+    if (-not $json) { return @() }
+    try { $parsed = $json | ConvertFrom-Json } catch { return @() }
+    if (-not $parsed.items) { return @() }
+    return @($parsed.items | Where-Object { $_.status.phase -eq "Bound" } | ForEach-Object {
+            $size = $_.status.capacity.storage
+            if (-not $size) { $size = $_.spec.resources.requests.storage }
+            "{0} ({1})" -f $_.metadata.name, $size
+        })
+}
+
 if ($SkipMinikube) {
     Good "cluster left as-is (-SkipMinikube)"
     exit 0
@@ -214,6 +244,32 @@ if (-not (Get-Command minikube -CommandType Application -ErrorAction SilentlyCon
 }
 
 if ($Recreate) {
+    Step "checking what a delete would destroy"
+    $atRisk = @(Get-DataAtRisk $Namespace)
+    if ($atRisk.Count -eq 0) {
+        Good "no bound volumes in namespace '$Namespace' - nothing to lose"
+    }
+    else {
+        if (-not $AllowDataLoss) {
+            Fail ("recreating the cluster would destroy $($atRisk.Count) volume(s) in '$Namespace':`n        " + ($atRisk -join "`n        ")) @"
+    The cluster was NOT deleted.
+
+    Back up first, then re-run with -AllowDataLoss:
+
+      # database (row counts, schemas, alembic version)
+      kubectl -n $Namespace exec postgres-0 -- pg_dump -U cogni -d cogni_db > cogni_db.sql
+
+      # the model cache (skip if you can re-export it from src/owl/models/)
+      kubectl -n $Namespace cp vision-<pod>:/app/models/owlv2_model.onnx ./owl2_model.onnx
+      kubectl -n $Namespace cp vision-<pod>:/app/models/text_queries.json ./text_queries.json
+
+    Then:  ./install.ps1 -Recreate -AllowDataLoss
+    If the goal is only a bigger/smaller node, try -MemoryMB/-Cpus without -Recreate first:
+    minikube can often grow in place, and `./console.cmd` restores a stopped cluster.
+"@
+        }
+        Warn "$($atRisk.Count) volume(s) will be destroyed with the node: $($atRisk -join '; ')"
+    }
     Step "deleting the minikube cluster"
     Invoke-Native "minikube" @("delete") | Out-Null
     Good "deleted"

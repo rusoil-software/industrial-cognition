@@ -82,7 +82,10 @@ fi
 minikube update-context >/dev/null
 kubectl get --raw /healthz --request-timeout=15s >/dev/null 2>&1 \
     || die "the Kubernetes API server is not answering." \
-           "  Recreate the cluster: minikube delete && ./install.sh"
+           "  Try ./scripts/console.sh first: it restarts Docker and minikube in place.
+  'minikube delete' also deletes the node's volumes - the database, the object store
+  and the model cache. Back up first (doc/k8s.md, '-Recreate refuses to delete data'),
+  then: minikube delete && ./install.sh"
 
 # The cluster can be up and still unusable: if minikube's addons failed while the API
 # server was starting, there is no default StorageClass, every PVC stays Pending, and the
@@ -96,9 +99,11 @@ if [[ -z "${default_sc}" ]]; then
     default_sc="$(kubectl get storageclass -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{end}' 2>/dev/null || true)"
 fi
 [[ -n "${default_sc}" ]] || die "no default StorageClass: PersistentVolumeClaims would stay Pending." \
-    "  This usually means the node was too small for minikube's addons:
-      minikube delete && minikube start --memory=12288 --cpus=8
-  then re-run ./install.sh.  ./scripts/cluster-doctor.ps1 -Fix diagnoses this on Windows."
+    "  This usually means the node was too small for minikube's addons. Growing it in place
+  keeps the data; deleting the node does not:
+      minikube start -n 8 --memory=12288 --cpus=8 && ./install.sh
+  If it must be re-created (e.g. to change --gpus), back up first - doc/k8s.md,
+  '-Recreate refuses to delete data'."
 printf '    %s\n' "${default_sc}"
 
 # Credentials are generated, never committed. Generated once per checkout: re-running must

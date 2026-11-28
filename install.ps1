@@ -37,8 +37,13 @@
     Use the current cluster as-is; do not start or recreate minikube.
 
 .PARAMETER Recreate
-    Delete the minikube cluster first. The reliable fix when its API server stops
-    answering after a Docker Desktop restart.
+    Delete the minikube cluster first. This destroys its volumes - the database, the
+    object store and the model cache - so it is refused while data is present unless
+    `-AllowDataLoss` is also passed.
+
+.PARAMETER AllowDataLoss
+    Confirm destroying the volumes the recreate guard found. Back up first; the guard
+    prints the exact commands.
 
 .PARAMETER SkipBuild
     Do not build: load the images that are already in the local Docker daemon and restart
@@ -70,6 +75,7 @@ param(
     [string]$Tag = "dev",
     [Alias("skip-cluster")][switch]$SkipCluster,
     [switch]$Recreate,
+    [Alias("allow-data-loss")][switch]$AllowDataLoss,
     [Alias("skip-build")][switch]$SkipBuild,
     [Alias("no-cache")][switch]$NoCache,
     [switch]$Offline,
@@ -172,7 +178,7 @@ foreach ($tool in @("docker", "minikube", "kubectl")) {
 # Docker Desktop and the console never did, so a Docker restart left the console dead
 # until somebody ran the installer again.
 $clusterUp = Join-Path $RepoRoot "scripts/cluster-up.ps1"
-& $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Recreate:$Recreate -SkipMinikube:$SkipCluster -Offline:$Offline -Gpus $Gpus
+& $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Recreate:$Recreate -AllowDataLoss:$AllowDataLoss -Namespace $Namespace -SkipMinikube:$SkipCluster -Offline:$Offline -Gpus $Gpus
 if ($LASTEXITCODE -ne 0) {
     Fail "the cluster could not be brought up (see the output above)."
 }

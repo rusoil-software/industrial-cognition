@@ -249,6 +249,15 @@ Docker and minikube when they have been switched off and re-deploys from the ima
 the machine, without downloading anything; only `./install.cmd` builds. Production and staging
 use the same manifests through the Kustomize overlays in [`k8s/`](k8s):
 
+> [!WARNING]
+> **`-Recreate` deletes the cluster *and its data*.** `minikube delete` takes the node's
+> volumes with it — the database, the object store, the message bus, and the ~300 MB model
+> cache. Both scripts now refuse to run it while any volume is in use and print the backup
+> commands instead; pass `-AllowDataLoss` (or `--allow-data-loss`) only once you have run
+> them. Most reasons to reach for it — a bigger node, a stuck API server, a laptop that
+> was asleep — are repaired by `./console.cmd` or `minikube start -n <N>` without deleting
+> anything. See [`doc/k8s.md`](doc/k8s.md) §"`-Recreate` refuses to delete data".
+
 ```sh
 # Preview exactly what will be created (no cluster changes)
 kubectl kustomize k8s/overlays/prod | less

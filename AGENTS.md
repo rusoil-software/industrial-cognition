@@ -101,6 +101,13 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   IfNotPresent` plus an unchanged pod spec means no rollout, which is why "it downloads but does
   not rebuild" looked true. The installer's `rollout restart` is the fix; `-NoCache` forces a
   genuinely new build.
+- **`-Recreate` destroys the node's volumes, and it is guarded.** `minikube delete` takes
+  the database, the object store, the message bus and the 2 GiB model cache with it.
+  `cluster-up.ps1` refuses while any claim in `-Namespace` is Bound and prints the
+  `pg_dump` / `kubectl cp` backup; `-AllowDataLoss` is the confirmation. Do not "simplify"
+  that check away — losing a day of data to a flag that reads like "restart" is exactly
+  what it prevents. `install.cmd --allow-data-loss` needs the `[Alias]`: PowerShell does
+  not bind a double-dash to a hyphenated parameter name.
 - **`Get-Command <tool> -CommandType Application` can return two candidates** (here `docker.exe`
   and an extension-less `docker` shim). Taking `$candidates[0]` builds a bogus command string.
   `Resolve-NativeExe()` prefers `*.exe`; do not rename its local variable to `$exe` — PowerShell

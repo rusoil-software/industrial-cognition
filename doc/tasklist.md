@@ -456,6 +456,17 @@ below is CPU, and it is enough.*
   Desktop's WSL2 distro has no `/dev/nvidia*` and the node has no `nvidia.com/gpu`
   capacity (evidence table in `doc/tracking-and-backends.md` §7.3). See
   `doc/tracking-and-backends.md`.
+* ✅ `-Recreate` no longer destroys data silently (2026-11-28). `minikube delete` takes the
+  node's volumes with it — the database, the object store, the message bus and the 2 GiB
+  model cache — and the flag that triggers it reads like "start the node over".
+  `scripts/cluster-up.ps1` now lists the bound claims in `-Namespace` before deleting and
+  refuses while any exist, unless `-AllowDataLoss` is passed; the refusal prints the exact
+  `pg_dump` and `kubectl cp` commands to make the loss optional. `install.ps1` forwards
+  `-AllowDataLoss` (with the `allow-data-loss` alias, because PowerShell does not bind
+  `--allow-data-loss` to a hyphenated parameter name), and `install.sh`'s troubleshooting
+  hints now say that growing the node in place keeps the data and that `minikube delete`
+  does not. Guarded by `tests/scripts/test_recreate_guard.py` (7 tests asserting the check
+  precedes the delete), documented in `doc/k8s.md` and the README.
 * ✅ Observability Integration: Prometheus scrape endpoints on every service checkpoint.
   **Done (2026-11-28).** The API serves `/metrics` on its own port (unauthenticated, see
   `doc/observability.md` §2.2) with request counters/latency histograms, pipeline
