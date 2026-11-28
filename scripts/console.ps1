@@ -7,6 +7,16 @@
     Resolves the deployment token, forwards the API service to localhost, waits until it
     actually answers, prints the URL and opens the browser.
 
+    Before it forwards anything it makes sure there is something worth forwarding to. A
+    Docker Desktop restart, or minikube stopped with the machine, leaves the cluster
+    unreachable - and this script used to answer that with "run install.ps1", which
+    rebuilds images and re-runs migrations to fix a container that is merely stopped.
+    Now it starts the Docker engine and the existing minikube node itself, offline: the
+    node comes back from its own container, and if Docker has thrown that container away
+    the manifests and images are restored from what this machine already has. Nothing is
+    downloaded - the network path stays `install.ps1`, which is the only step allowed to
+    pull anything.
+
     Two deliberate choices, both learned from trying to do this by hand:
 
     * It forwards the **Service**, not a pod. `kubectl port-forward deploy/api` fails while
@@ -26,6 +36,19 @@
 .PARAMETER Namespace
     Namespace of the deployment (default cogni-ns).
 
+.PARAMETER MemoryMB
+    Memory to give minikube if the console has to start it (default 10240).
+
+.PARAMETER Cpus
+    CPUs to give minikube if the console has to start it (default 8).
+
+.PARAMETER Overlay
+    Kustomize overlay to re-apply if the stack has to be restored from local images
+    (default dev).
+
+.PARAMETER NoRestore
+    Do not touch Docker or minikube: fail if the cluster is not answering.
+
 .PARAMETER PrintOnly
     Print the URL and exit without forwarding or opening a browser.
 
@@ -43,8 +66,12 @@ param(
     [int]$Port = 8080,
     [string]$Namespace = "cogni-ns",
     [string]$Service = "api",
+    [string]$Overlay = "dev",
+    [int]$MemoryMB = 10240,
+    [int]$Cpus = 8,
     [switch]$PrintOnly,
     [switch]$NoBrowser,
+    [switch]$NoRestore,
     [int]$TimeoutSeconds = 180
 )
 
@@ -69,30 +96,119 @@ function Fail([string]$Message, [string]$Hint = "") {
 # readiness check. Shadowing `kubectl` with a function that swallows stderr and
 # re-publishes the exit code fixes it once, instead of at every call site, and keeps
 # stdout parsing intact.
-function kubectl {
-    $app = Get-Command kubectl.exe -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $app) {
-        $app = Get-Command kubectl -CommandType Application -ErrorAction SilentlyContinue
-    }
-    if (-not $app) { throw "kubectl is not on PATH" }
+function Resolve-NativeExe([string]$Exe) {
+    # `Get-Command kubectl -CommandType Application` can return more than one match (Docker
+    # Desktop ships both kubectl.exe and an extension-less shim); splicing an array into
+    # `&` produces one nonsense command name. Take a single .exe path.
+    $candidates = @(Get-Command $Exe -CommandType Application -All -ErrorAction SilentlyContinue)
+    if ($candidates.Count -eq 0) { return $null }
 
-    $output = & $app.Source @args 2>$null
-    $global:LASTEXITCODE = $LASTEXITCODE
-    return $output
+    # $exe would be the same variable as the [string] parameter $Exe (case-insensitive),
+    # and assigning an array to it stringifies the array instead of holding it.
+    $matched = @($candidates | Where-Object { $_.Source -like "*.exe" })
+    if ($matched.Count -eq 0) { $matched = $candidates }
+
+    $first = $matched[0]
+    if ($first.Path) { return $first.Path }
+    return $first.Source
+}
+
+function kubectl {
+    $path = Resolve-NativeExe "kubectl.exe"
+    if (-not $path) { $path = Resolve-NativeExe "kubectl" }
+    if (-not $path) { throw "kubectl is not on PATH" }
+
+    # The stderr of a healthy kubectl is noise; under this script's
+    # $ErrorActionPreference = 'Stop' that noise would be a terminating error. Drop the
+    # preference for the duration of the call instead of relying on redirection alone.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $path @args 2>$null
+        $global:LASTEXITCODE = $LASTEXITCODE
+        return $output
+    } finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 function Test-Cluster {
     $null = kubectl get --raw /healthz --request-timeout=10s 2>&1
     if ($LASTEXITCODE -ne 0) {
         Fail "the Kubernetes API server is not answering (context: $(kubectl config current-context 2>$null))." @"
-  The cluster is not reachable. If this is minikube after a Docker restart, its API
-  server often comes back unhealthy; recreate it:
+  It could not be restored automatically either. Check Docker Desktop and the node:
 
-      minikube delete
-      minikube start --memory=10240 --cpus=8
+      ./scripts/cluster-doctor.ps1
 
-  Then deploy:  ./install.ps1
+  A node that has to be re-created needs the installer, which is the only step allowed
+  to download anything:
+
+      ./install.ps1 -Recreate -MemoryMB 12288
 "@
+    }
+}
+
+function Test-ApiServer {
+    $null = kubectl get --raw /healthz --request-timeout=5s 2>&1
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Restore-Cluster {
+    <#
+        Make the cluster reachable again without rebuilding or downloading anything.
+
+        Three states, roughly in the order a laptop reaches them:
+
+          1. Docker Desktop is off         -> start it and wait for the daemon
+          2. the minikube node is stopped  -> start the existing container
+          3. the node came back empty      -> re-apply the manifests and the images that
+                                              are already in the local Docker daemon
+
+        Every step is local. A node that no longer exists, or an image that is not on this
+        machine, is the installer's job: it is the only step allowed to pull anything.
+    #>
+    if (Test-ApiServer) { return }
+
+    Write-Step "the cluster is not answering; restoring it from local state"
+    $clusterUp = Join-Path $PSScriptRoot "cluster-up.ps1"
+    & $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Offline
+    if ($LASTEXITCODE -ne 0) {
+        Fail "the cluster could not be restored without downloading anything." @"
+  Offline restore only revives a node and images that already exist on this machine. If
+  Docker Desktop removed the node, this machine needs network access:
+
+      ./install.ps1
+"@
+    }
+
+    $doctor = Join-Path $PSScriptRoot "cluster-doctor.ps1"
+    & $doctor -Fix
+    if ($LASTEXITCODE -ne 0) {
+        Fail "the cluster is up but not ready (see the doctor output above)."
+    }
+
+    if (-not (Test-ApiServer)) {
+        Fail "the API server still does not answer after starting the cluster." @"
+  Inspect the node:  kubectl get nodes  |  minikube status
+  If it cannot be repaired in place:  ./install.ps1 -Recreate -MemoryMB 12288
+"@
+    }
+
+    $deployed = kubectl -n $Namespace get deploy api --ignore-not-found -o name 2>$null
+    if ($deployed) { return }
+
+    # Docker Desktop can come back with the node deleted while this machine still holds
+    # both images - the stack is then gone from a cluster that starts fine. Re-applying the
+    # overlay and loading the cached images puts it back with no registry involved.
+    Write-Step "the stack is missing from the node; re-deploying from the local images"
+    $installer = Join-Path (Split-Path $PSScriptRoot -Parent) "install.ps1"
+    if (-not (Test-Path $installer)) {
+        Fail "install.ps1 not found at $installer; cannot re-deploy the stack."
+    }
+    & $installer -Overlay $Overlay -Namespace $Namespace -MemoryMB $MemoryMB -Cpus $Cpus `
+        -Offline -SkipBuild -SkipCluster -NoConsole
+    if ($LASTEXITCODE -ne 0) {
+        Fail "re-deploying the stack from the local images failed (see above)."
     }
 }
 
@@ -213,6 +329,8 @@ function Wait-ForEndpoints {
 Write-Host ""
 Write-Host "Industrial Cognition - operator console" -ForegroundColor White
 Write-Host ""
+
+if (-not $NoRestore) { Restore-Cluster }
 
 Test-Cluster
 $token = Get-ConsoleToken

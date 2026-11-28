@@ -244,8 +244,10 @@ Follow the steps in [Onboarding](https://github.com/rusoil-software/industrial-c
 
 `install.sh` (Linux/macOS) and `install.ps1` (Windows) deploy the whole stack to a local
 Kubernetes cluster — minikube — including image builds, the model volume, the database migration
-and the operator console. Production and staging use the same manifests through the Kustomize
-overlays in [`k8s/`](k8s):
+and the operator console. On Windows, `./console.cmd` is the day-to-day command: it restores
+Docker and minikube when they have been switched off and re-deploys from the images already on
+the machine, without downloading anything; only `./install.cmd` builds. Production and staging
+use the same manifests through the Kustomize overlays in [`k8s/`](k8s):
 
 ```sh
 # Preview exactly what will be created (no cluster changes)

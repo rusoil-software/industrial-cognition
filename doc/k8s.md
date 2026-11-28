@@ -670,6 +670,55 @@ model in one VM. 8 GiB is the practical floor; 12 GiB is comfortable.
 
 ---
 
+## Restarting a cluster that was switched off
+
+Docker Desktop and minikube do not survive a reboot, a Docker restart or a laptop going to
+sleep, and the failure is silent: the kubeconfig still points at a cluster whose API server
+is not listening, which looks exactly like a broken cluster. Four states, four different
+repairs:
+
+| State | Symptom | Repair |
+| --- | --- | --- |
+| Docker Desktop stopped | `docker version` prints no server section | start Docker Desktop, wait for the daemon |
+| minikube node stopped | `minikube status` says `host: Stopped`, the container still exists | `minikube start` - reuses the container |
+| control plane stopped inside a running node | `host: Running` but `kubelet: Stopped`, `apiserver: Stopped`; every `kubectl` call fails with a connection error | `minikube start` - restarts the control plane in place |
+| node re-created empty | the API answers but `cogni-ns` has no Deployment | re-apply the overlay, reload the images |
+
+The third state is the one that used to be invisible: `minikube status` is happy, so a
+check based on the host state alone concludes the cluster is fine and the console then
+fails at the first `kubectl`. `scripts/cluster-up.ps1` therefore reads
+`{{.APIServer}}` as well, and treats "node up, control plane down" as a restart.
+
+`./console.ps1` now performs all four itself, through `scripts/cluster-up.ps1`, and then
+hands over to `cluster-doctor.ps1 -Fix`. It runs with `--offline` semantics:
+
+* `--preload=false` - by default `minikube start` fetches a preloaded-image tarball on
+  every start, which is the download a target machine with no route out cannot afford.
+* `--cache-images=false`, `--auto-update-drivers=false`, update checks off.
+* the kicbase image pinned to the copy already in the local Docker daemon
+  (`--base-image`), so a re-created node does not pull from gcr.io.
+* the Kubernetes version pinned from the existing profile - an unset
+  `--kubernetes-version` means "resolve stable", which is a network call.
+
+The third state is the surprising one: Docker Desktop can remove the node while this
+machine still holds both application images. Re-applying the manifests and re-loading the
+images puts the stack back with no registry involved. An image that is not on the machine
+at all is the installer's job - `./install.ps1` is the only entry point allowed to pull.
+
+### Why a rebuilt image used to be ignored
+
+Both images keep their tag (`:dev` in the dev overlay), and every Deployment uses
+`imagePullPolicy: IfNotPresent`. `docker build` therefore overwrites the tag, `minikube
+image load` replaces it inside the node, and the pods that are already running keep the
+image they started with - no rollout is triggered, because nothing in the Deployment spec
+changed. The installer now restarts `api`, `vision`, `camera` and `robot` after loading
+(`kubectl rollout restart`) and waits for the API and vision rollouts, and prints each
+image's id and creation time so a cache hit is visible instead of implied. `-NoCache`
+forces `docker build --no-cache` for the cases where a dependency changed but the layer
+contents did not.
+
+---
+
 ## Queue hygiene: bounds, TTL and a real dead-letter queue
 
 The dispatcher sheds frames when *its own* in-flight window is full, but that bounds one

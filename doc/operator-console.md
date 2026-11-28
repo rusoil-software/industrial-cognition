@@ -85,14 +85,27 @@ serves the whole console; either point the ingress at it, or co-locate capture w
 API. Both pods share the database, so a task set from either applies to both.
 
 ```sh
-# one command: builds, deploys, migrates, prints the tokenised URL and opens it
-./console.cmd            # Windows
-./install.sh             # POSIX
+# Windows, first run: builds both images, deploys, migrates, then opens the console
+./install.cmd
 
-# or just the console, against something already deployed
+# Windows, every run after that: restores Docker and minikube if they are down, puts the
+# stack back if the node came back empty, then opens the console - never downloads
 ./console.cmd            # == scripts/console.ps1 (port-forwards svc/api, never a pod)
-./scripts/console.sh     # POSIX
+
+# POSIX: the installer still does the whole sequence
+./install.sh
+./scripts/console.sh     # port-forwards svc/api, never a pod
 ```
+
+**`console` restores, `install` builds.** They used to be one command in practice: if
+Docker Desktop was off, or minikube had been stopped with the machine, `console.cmd` failed
+with "run `install.ps1`" - and the installer rebuilt and re-deployed to fix a container
+that only needed starting. Now `console.cmd` starts the engine and the existing node
+itself, runs `cluster-doctor.ps1 -Fix`, and, if the node came back with nothing in it,
+re-applies the overlay and reloads the images that are already in the local Docker daemon.
+It touches the network in neither case: `install.cmd` is the only entry point allowed to
+pull anything. `-NoRestore` keeps the old, strictly read-only behaviour.
+
 
 ## What the live run fixed
 

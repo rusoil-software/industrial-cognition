@@ -41,7 +41,18 @@
     answering after a Docker Desktop restart.
 
 .PARAMETER SkipBuild
-    Reuse the images already in the node (faster iteration on manifests only).
+    Do not build: load the images that are already in the local Docker daemon and restart
+    the workloads onto them. Faster iteration on manifests, and the offline repair path -
+    fail if the image is not on the machine.
+
+.PARAMETER NoCache
+    Build with `--no-cache`. Use it when a dependency changed but the image still looks
+    stale, or when the base image must be re-resolved. Slower: every layer runs again.
+
+.PARAMETER Offline
+    Use only what is already cached on this machine - no image pulls, no minikube preload
+    tarball, no update checks. For a target machine with no route to the internet or a
+    metered link. Building under -Offline only works when every Dockerfile step is cached.
 
 .PARAMETER NoConsole
     Stop after the rollout instead of opening the console.
@@ -60,6 +71,8 @@ param(
     [switch]$SkipCluster,
     [switch]$Recreate,
     [switch]$SkipBuild,
+    [switch]$NoCache,
+    [switch]$Offline,
     [switch]$NoConsole
 )
 
@@ -149,40 +162,18 @@ foreach ($tool in @("docker", "minikube", "kubectl")) {
     }
 }
 
-$engine = (docker version --format '{{.Server.Version}}' 2>$null)
-if (-not $engine) {
-    $desktop = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
-    if (Test-Path $desktop) {
-        Write-Host "    starting Docker Desktop..."
-        Start-Process $desktop | Out-Null
-        $deadline = (Get-Date).AddSeconds(180)
-        while ((Get-Date) -lt $deadline -and -not ($engine = (docker version --format '{{.Server.Version}}' 2>$null))) {
-            Start-Sleep -Seconds 3
-        }
-    }
-    if (-not $engine) { Fail "the Docker engine is not responding. Start Docker Desktop and re-run." }
-}
-Ok "docker $engine"
-
 # --------------------------------------------------------------------------- #
 # 2. cluster
 # --------------------------------------------------------------------------- #
-if ($Recreate) {
-    Step "recreating the minikube cluster"
-    minikube delete | Out-Null
-}
-
-if (-not $SkipCluster) {
-    Step "cluster (minikube, ${MemoryMB} MB, $Cpus CPUs)"
-    $running = (minikube status --format '{{.Host}}' 2>$null)
-    if ($running -notmatch "Running") {
-        Invoke-Checked "minikube start" { minikube start --driver=docker --memory=$MemoryMB --cpus=$Cpus }
-    } else {
-        Ok "already running"
-    }
-    # After a Docker Desktop restart the API server port can change and the kubeconfig
-    # keeps pointing at the old one - which looks exactly like "the cluster is down".
-    minikube update-context | Out-Null
+# The Docker engine and the minikube node are brought up by one shared script, because
+# the console has to be able to apply the same two repairs without rebuilding anything.
+# Two copies of this logic drifted apart once already: the installer learned to start
+# Docker Desktop and the console never did, so a Docker restart left the console dead
+# until somebody ran the installer again.
+$clusterUp = Join-Path $RepoRoot "scripts/cluster-up.ps1"
+& $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Recreate:$Recreate -SkipMinikube:$SkipCluster -Offline:$Offline
+if ($LASTEXITCODE -ne 0) {
+    Fail "the cluster could not be brought up (see the output above)."
 }
 
 # The cluster can be up and still be unusable: if minikube's addons failed while the
@@ -199,25 +190,53 @@ Ok "cluster ready"
 # --------------------------------------------------------------------------- #
 # 3. images
 # --------------------------------------------------------------------------- #
+# The tag does not change between builds, so "which image is in the daemon" is not the
+# question - "is it the one I just built" is. Printing id and creation time makes a
+# cached, unchanged build visible instead of silently pretending to rebuild.
+$apiImage = "industrial-cognition/api:$Tag"
+$visionImage = "industrial-cognition/vision:$Tag"
+
 if (-not $SkipBuild) {
     Step "building images"
+    if ($Offline) {
+        Warn "-Offline: a build only succeeds while every Dockerfile layer is still cached"
+    }
+    $cacheFlags = @()
+    if ($NoCache) {
+        $cacheFlags = @("--no-cache")
+        Ok "layer cache disabled (-NoCache)"
+    }
     Invoke-Checked "api image build" {
-        docker build -f src/api/Dockerfile -t "industrial-cognition/api:$Tag" .
+        docker build @cacheFlags -f src/api/Dockerfile -t $apiImage .
     }
-    Ok "industrial-cognition/api:$Tag"
     Invoke-Checked "vision image build" {
-        docker build -f src/vision/Dockerfile.worker -t "industrial-cognition/vision:$Tag" .
+        docker build @cacheFlags -f src/vision/Dockerfile.worker -t $visionImage .
     }
-    Ok "industrial-cognition/vision:$Tag"
-
-    Step "loading images into the node"
-    # `minikube docker-env` does not work with the containerd runtime on Windows
-    # ("SSH_AGENT_START ... not yet supported"), so images are built with the default
-    # daemon and loaded explicitly.
-    Invoke-Checked "load api image" { minikube image load "industrial-cognition/api:$Tag" }
-    Invoke-Checked "load vision image" { minikube image load "industrial-cognition/vision:$Tag" }
-    Ok "loaded"
+} else {
+    Step "images (-SkipBuild: reusing what is already in the Docker daemon)"
 }
+
+foreach ($image in @($apiImage, $visionImage)) {
+    $identity = (docker image inspect $image --format '{{.Id}} {{.Created}}' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $identity) {
+        Fail "$image is not in the local Docker daemon." @"
+  -SkipBuild reuses an existing build; there is none to reuse. Drop -SkipBuild, or build
+  it first:  docker build -f src/api/Dockerfile -t $image .
+"@
+    }
+    Ok ("{0}  {1}" -f $image, ($identity | Select-Object -First 1))
+}
+
+# Loading happens with or without -SkipBuild. A node that Docker Desktop re-created is
+# empty even though this machine still has both images, and that is exactly the state
+# `console` has to be able to repair without a network.
+Step "loading images into the node"
+# `minikube docker-env` does not work with the containerd runtime on Windows
+# ("SSH_AGENT_START ... not yet supported"), so images are built with the default
+# daemon and loaded explicitly.
+Invoke-Checked "load api image" { minikube image load $apiImage }
+Invoke-Checked "load vision image" { minikube image load $visionImage }
+Ok "loaded"
 
 # --------------------------------------------------------------------------- #
 # 4. deploy
@@ -280,9 +299,35 @@ kubectl -n $Namespace logs "job/$jobName" --tail=5 2>$null | ForEach-Object { " 
 # --------------------------------------------------------------------------- #
 # 6. rollout
 # --------------------------------------------------------------------------- #
+Step "restarting the workloads onto the new images"
+# A rebuilt image keeps its tag, and the manifests use `imagePullPolicy: IfNotPresent`,
+# so a pod that is already running never looks at the image again - even after
+# `minikube image load` replaced it inside the node. Without this restart the installer
+# builds and loads an image that nothing ever runs, which is exactly the "it says it
+# rebuilt, but the service is still the old build" report.
+$restarted = @()
+foreach ($workload in @("api", "vision", "camera", "robot")) {
+    $existing = (kubectl -n $Namespace get deploy $workload --ignore-not-found -o name 2>$null)
+    if ($existing) {
+        Invoke-Checked "restart $workload" { kubectl -n $Namespace rollout restart "deploy/$workload" }
+        $restarted += $workload
+    }
+}
+if ($restarted.Count -eq 0) {
+    Warn "no api/vision/camera/robot Deployment was found to restart"
+} else {
+    Ok ("restarted: " + ($restarted -join ", "))
+}
+
 Step "waiting for the api rollout"
 Invoke-Checked "api rollout" {
     kubectl -n $Namespace rollout status deploy/api --timeout=420s
+}
+$visionWorkload = (kubectl -n $Namespace get deploy vision --ignore-not-found -o name 2>$null)
+if ($visionWorkload) {
+    Invoke-Checked "vision rollout" {
+        kubectl -n $Namespace rollout status deploy/vision --timeout=420s
+    }
 }
 
 if ($NoConsole) {
