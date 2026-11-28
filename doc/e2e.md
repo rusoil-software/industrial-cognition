@@ -52,7 +52,7 @@ therefore SKIPped there rather than silently passing.
 
 ## 3. What is asserted
 
-31 checks in eight groups. Every check is a boolean with a human-readable detail string;
+38 checks in nine groups. Every check is a boolean with a human-readable detail string;
 the run prints one line per check and a summary, and exits non-zero if any FAILed.
 
 | Group | Asserts |
@@ -60,32 +60,42 @@ the run prints one line per check and a summary, and exits non-zero if any FAILe
 | Public probes | `/health` is 200; `/readyz` is 200 and reports `ready: true`; `/auth/status` reports a required door |
 | Auth gate | anonymous `GET /cameras` → 401; anonymous `PUT /cameras/{id}/prompt` → 401; a wrong token → 401; a correct token → 200 plus a three-segment JWT cookie; `main` is registered |
 | Camera frames | a snapshot is 200 with JPEG magic bytes (polled, because the first frame after a restart is not instant); the stream is 200, `multipart/x-mixed-replace`, and yields at least one chunk |
-| Prompt round-trip | `PUT` a probe prompt, read it back, confirm label and threshold; confirm the runtime encoded it (`active_tokens > 0`); restore the previous prompts in `finally` even on failure |
+| Prompt round-trip | `PUT` a probe prompt, read it back, confirm label and threshold; confirm the runtime encoded it (`active_tokens > 0`); restore the previous prompts in `finally` even on failure. The read-back polls for up to 5 s because the write is committed in the request dependency's teardown, after the response body is produced |
 | Pipeline health | `running`; `latest_frame.age_seconds` is under `stale_after_seconds`; `captured > 0`; `loop_errors` and `track_errors` are zero; `persistence.errors` is zero |
 | Vision hop | `pipeline.counters.completed` advances past a baseline within `--vision-timeout` |
 | WebSocket | anonymous handshake is refused; authenticated handshake is greeted with `hello`; a detection envelope containing `metadata` and `detections` arrives within `--detection-timeout` |
-| Robot leg | a `metal_sheet` detection at the frame centre becomes a move command with the expected millimetres and register units, exactly two Modbus writes reach the wire, and a ten-second-old detection is refused as `STALE_DETECTION` |
+| Robot API | `GET /robot` reports the link; discovery returns at least one device; a target is selected; arming then a test move writes and reads back `[15000, 15000]` with the trigger set; the bridge is disarmed again in `finally` so a run can never leave the cell armed |
+| Robot leg (library) | a `metal_sheet` detection at the frame centre becomes a move command with the expected millimetres and register units, exactly two Modbus writes reach the wire, and a ten-second-old detection is refused as `STALE_DETECTION` |
 
-## 4. The robot leg, honestly
+## 4. The two robot checks, and why both exist
 
-`src/robot/` is a complete, unit-tested library - Modbus framing, RTU/TCP/simulated
-transports, a service with retries, and `RobotCommandManager.plan/execute` - but no
-running service calls it: `src/api/main.py` records that the old bootstrap wired Modbus
-and was deliberately removed. So "camera → vision → Modbus" cannot be asserted over HTTP
-today, and the suite does not pretend otherwise. It asserts the last hop where the hop
-actually exists: it builds a `VisionOutputPayload` from the documented schema, drives
-`RobotCommandManager` against a `SimulatedTransport`, and inspects the bytes that reach
-the wire (`109c4100020440744074` for the XY registers, `109c430001020001` for the
-trigger). That covers the arithmetic (normalised → millimetres → register units), the
-safety refusals, and the framing - everything except "a service calls this".
+The Modbus leg now has a running consumer: `RobotBridge` is injected into
+`PipelineRunner`'s publish fan-out, so a detection that clears the gates reaches the
+controller over TCP. The suite therefore asserts it twice, at different levels.
 
-When Modbus is wired into a deployment, the same check should move to a real `40501`
-trigger and the simulated transport should become the fallback.
+* **Over HTTP, against the live bridge** (`/robot`, `/robot/discover`, `/robot/target`,
+  `/robot/arm`, `/robot/test`). This proves the hop an operator actually uses: the api
+  process opens the socket, the test move lands on `modbus-sim`, and the registers read
+  back the same units that were written.
+* **At library level**, with a `SimulatedTransport`, so the suite can inspect the exact
+  bytes (`109c4100020440744074` for the XY registers, `109c430001020001` for the trigger)
+  and drive the safety refusals without touching the cluster's link state.
+
+The library check is kept because it is the only place the framing is asserted byte for
+byte and because it still runs when the deployment has no controller - it is the fallback
+`--skip-robot` leaves in place. Byte-for-byte proof that a *pipeline* detection reaches
+the controller needs the bridge to be armed and a frame to be actionable, which is a
+manual step (`doc/robot-integration.md` §8 records the observed run: `conveyor belt`
+0.551 → `x_units=8438, y_units=16377`, read back from the simulator's holding registers).
+
+When a real controller replaces the simulator, the same HTTP checks keep working: only
+`ROBOT_ALLOWED_TYPES` / `MODBUS_HOST` change, and the library check's `SimulatedTransport`
+stays as the offline fallback.
 
 ## 5. Skips and limits
 
-- `--skip-vision` / `--skip-detection` / `--skip-modbus` trade coverage for runnability.
-  A SKIP is reported, never counted as a pass.
+- `--skip-vision` / `--skip-detection` / `--skip-modbus` / `--skip-robot` trade coverage
+  for runnability. A SKIP is reported, never counted as a pass.
 - The suite says nothing about *inference quality*. It asserts that a frame completes and
   that a detection envelope arrives, not that the right object was found - that is
   `doc/detector-benchmark.md` and `notebooks/REPORT.md`.
@@ -95,16 +105,23 @@ trigger and the simulated transport should become the fallback.
 ## 6. Observed result
 
 First full run against the dev overlay on 2026-11-28 (`minikube`, 9 pods, CPU-only
-OWLv2): **31 passed, 0 failed, 0 skipped**. Notable numbers from that run: snapshot
-121 049 bytes, stream 65 529 bytes, prompt round-trip `active_tokens=8`, latest frame
-age 0.52 s against a 5.0 s stale limit, `completed` moved 50 → 51 within one poll, the
-detection envelope carried `frame=6352 detections=3` from
+OWLv2): **31 passed, 0 failed, 0 skipped** for the eight pre-robot groups. Notable numbers
+from that run: snapshot 121 049 bytes, stream 65 529 bytes, prompt round-trip
+`active_tokens=8`, latest frame age 0.52 s against a 5.0 s stale limit, `completed` moved
+50 → 51 within one poll, the detection envelope carried `frame=6352 detections=3` from
 `vision-54b844b798-mgbx5:9`, and the robot leg produced `x_mm=1650.0`, `x_units=16500`
 with both register writes on the wire.
 
+After the Modbus leg was wired into the pipeline, the same run is **38 passed, 0 failed,
+0 skipped**, adding the discovery / target / arm / test-move / read-back group over HTTP:
+`POST /robot/test -> written` with `{"reason": "OK"}`, `the registers read back what was
+written` (`xy=[15000, 15000]`, `trigger=1`), and discovery finding `['modbus-sim']`. The
+run leaves the bridge disarmed and the prompt set as it found it.
+
 The probe prompt was restored afterwards (`conveyor belt` 0.25, `person` 0.25), which is
 the point of the `finally` - a test that leaves instrumentation behind turns the next
-investigation into a false lead.
+investigation into a false lead. The same rule is why the robot checks disarm in
+`finally`: a suite that forgets would leave a live cell able to move.
 
 ## 7. Why the old scripts stay
 

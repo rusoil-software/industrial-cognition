@@ -1,0 +1,39 @@
+# Dev-only: point the Modbus bridge at the in-cluster simulator.
+#
+# In the base ConfigMap `MODBUS_TRANSPORT` is `simulated` (an in-memory controller) and
+# `ROBOT_ENABLED` is 0, so nothing leaves the process. That proves the mapping, not the
+# wire. Here the bridge speaks Modbus TCP to `modbus-sim` - the deployment created from
+# `src/robot/simulator.py` - so a detection produces MBAP frames on a real socket and
+# the console's "test move" reads registers back over the network.
+#
+# Capture runs in the api pod in dev (patches/console-single-pod.yaml), which is why the
+# env is set here rather than on the `camera` Deployment.
+#
+# The two mapping overrides exist so a *pipeline* detection can be seen reaching the wire,
+# not only the "test move" button: the dev replay asks for `conveyor belt` at ~0.27
+# confidence, and the production defaults (`metal_sheet`, 0.75) would refuse it by design.
+# Dev therefore moves for what the replay actually sees. A production overlay leaves both
+# unset and keeps the strict defaults.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: cogni-ns
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: ROBOT_ENABLED
+              value: "1"
+            - name: MODBUS_TRANSPORT
+              value: "tcp"
+            - name: MODBUS_HOST
+              value: "modbus-sim"
+            - name: MODBUS_PORT
+              value: "502"
+            - name: ROBOT_ALLOWED_TYPES
+              value: "conveyor belt,person"
+            - name: ROBOT_MIN_CONFIDENCE
+              value: "0.20"

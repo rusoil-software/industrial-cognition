@@ -117,6 +117,7 @@ class PipelineRunner:
         tracker: Optional[Any] = None,
         track_fps: float = DEFAULT_TRACK_FPS,
         presence_gate: Optional[Any] = None,
+        robot_sink: Optional[Callable[[Any], Any]] = None,
     ) -> None:
         self._source = source
         self._config = config or RunnerConfig()
@@ -144,6 +145,11 @@ class PipelineRunner:
         self._presence_errors = 0
         self._presence_present = 0
         self._presence_reason: Optional[str] = None
+        # Optional `src.robot` frame callback, injected for the same reason as the sink:
+        # the pipeline layer must not import the Modbus stack, and a deployment with no
+        # controller simply passes None. See `doc/robot-integration.md`.
+        self._robot_sink = robot_sink
+        self._robot_errors = 0
         self._next_dispatch_at = 0.0
         self._stats = PipelineStats(
             camera_id=self._config.capture.camera_id,
@@ -467,6 +473,20 @@ class PipelineRunner:
         self._seed_tracks(result)
         self._publish_presence(result)
 
+        # The Modbus hop sits after presence (which decides whether this frame is worth
+        # acting on) and before persistence (a database write must never delay a machine):
+        # the bridge applies its own arming, freshness and duplicate gates and returns in
+        # microseconds when it is disabled.
+        if self._robot_sink is not None:
+            try:
+                self._robot_sink(result)
+            except Exception:  # noqa: BLE001 - a consumer must not kill the loop
+                self._robot_errors += 1
+                if self._robot_errors == 1:
+                    logger.exception(
+                        "robot sink failed for frame %s", getattr(result, "frame_number", "?")
+                    )
+
         # Fan-out first and persistence second: a slow or failing database must not delay
         # the live view, which is the operator's primary signal. The sink enforces its own
         # sampling and never raises, so one lost row cannot stop the loop.
@@ -548,5 +568,9 @@ class PipelineRunner:
                 if self._presence_gate is not None
                 else {"enabled": False}
             ),
+            # Only the runner's own side of the hop: whether it is wired and whether the
+            # callback ever raised. The bridge's view (link, counters, last command) is
+            # reported by `GET /robot`, which is the only place that knows about the bus.
+            "robot": {"wired": self._robot_sink is not None, "errors": self._robot_errors},
             "server_time_ns": now_ns(),
         }

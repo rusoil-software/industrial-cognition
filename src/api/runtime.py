@@ -36,10 +36,16 @@ from typing import Any, Optional
 
 __all__ = [
     "capture_config",
+    "get_robot_bridge",
     "get_runner",
     "pipeline_status",
     "registry_status",
     "restart_pipeline",
+    "robot_discover",
+    "robot_set_armed",
+    "robot_set_target",
+    "robot_status",
+    "robot_test_move",
     "set_runner",
     "shutdown_pipeline",
     "start_error",
@@ -51,6 +57,7 @@ logger = logging.getLogger(__name__)
 _RUNNER: Optional[Any] = None
 _START_ERROR: Optional[str] = None
 _SUPERVISOR: Optional[Any] = None
+_ROBOT: Optional[Any] = None
 
 
 def _registry_watch_enabled() -> bool:
@@ -108,6 +115,73 @@ def get_runner():
 def set_runner(runner) -> None:  # noqa: ANN001 - PipelineRunner
     global _RUNNER
     _RUNNER = runner
+
+
+# -- the Modbus leg -------------------------------------------------------
+def get_robot_bridge():
+    """The process-wide robot bridge, built on first use.
+
+    Built lazily and never raised out of: a deployment with no controller configured gets a
+    bridge that reports ``enabled: false``, and one whose controller is unreachable gets a
+    bridge that reports the link error. Either way the API keeps serving and capture keeps
+    running - see ``doc/robot-integration.md`` §4.
+    """
+    global _ROBOT
+    if _ROBOT is None:
+        from src.robot.bridge import RobotBridge
+
+        bridge = RobotBridge()
+        status = bridge.status()
+        logger.info(
+            "robot link: enabled=%s dry_run=%s target=%s connected=%s",
+            status["enabled"],
+            status["dry_run"],
+            status["target"],
+            status["link"]["connected"],
+        )
+        if status["link"]["last_error"]:
+            logger.warning("robot link error: %s", status["link"]["last_error"])
+        _ROBOT = bridge
+    return _ROBOT
+
+
+def _robot_sink(payload: Any) -> None:
+    """Frame callback for the runner. Must never raise into the capture loop."""
+    try:
+        get_robot_bridge().on_result(payload)
+    except Exception:  # noqa: BLE001 - the camera outranks the robot
+        logger.exception("robot bridge failed while handling a frame")
+
+
+def robot_status() -> dict:
+    return get_robot_bridge().status()
+
+
+def robot_discover(
+    hosts: Optional[list[str]] = None,
+    port: Optional[int] = None,
+    timeout: float = 0.5,
+) -> list[dict]:
+    return get_robot_bridge().discover(hosts=hosts, port=port, timeout=timeout)
+
+
+def robot_set_target(host: str, port: int = 502, unit_id: int = 1) -> bool:
+    return get_robot_bridge().select_target(host, port, unit_id)
+
+
+def robot_set_armed(armed: bool) -> bool:
+    return get_robot_bridge().set_armed(armed)
+
+
+def robot_test_move(
+    x_norm: float = 0.5,
+    y_norm: float = 0.5,
+    object_type: str = "metal_sheet",
+    confidence: float = 0.99,
+) -> dict:
+    return get_robot_bridge().send_test_move(
+        x_norm, y_norm, object_type=object_type, confidence=confidence
+    )
 
 
 def _capture_config(
@@ -299,6 +373,13 @@ def start_pipeline(
             ),
         )
         presence = _build_presence_gate()
+        # Built (and its link opened) before the runner starts, so the first frame already
+        # has somewhere to go - but guarded, because an unreachable controller must not stop
+        # the camera. A disabled bridge is the normal case and costs nothing.
+        try:
+            get_robot_bridge()
+        except Exception:  # noqa: BLE001 - the camera outranks the robot
+            logger.exception("robot bridge could not be built; capture continues without it")
         runner = PipelineRunner(
             build_frame_source(config.capture.source, config.capture),
             CeleryTransport(),
@@ -308,6 +389,10 @@ def start_pipeline(
             tracker=_build_tracker(),
             track_fps=float(os.getenv("TRACK_FPS", "10")),
             presence_gate=presence,
+            # Wired regardless of ROBOT_ENABLED: the flag is a runtime gate inside the
+            # bridge, so an operator who enables/arms after startup is not met with a
+            # runner that was built without a sink.
+            robot_sink=_robot_sink,
         )
         if not runner.start():
             _START_ERROR = "capture source could not be opened"

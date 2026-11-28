@@ -72,4 +72,7 @@ patches:
   # Dev-only: the console needs capture in the pod that serves HTTP.
   - path: patches/console-single-pod.yaml
   - path: patches/camera-disabled.yaml
+  # Dev-only: the Modbus bridge talks TCP to the in-cluster simulator, so the last hop
+  # is exercised over a socket instead of the in-memory controller.
+  - path: patches/robot-sim.yaml
   - path: patches/api-nodeport.yaml

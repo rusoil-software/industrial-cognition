@@ -49,6 +49,18 @@ captured frame in a badge (`live · 0.4s`, `stale · 12.1s`, `camera offline`,
 replay is not misreported as dead. The stream itself ends after `STREAM_IDLE_TIMEOUT` (15 s)
 of silence, which is what makes the browser raise `onerror` and the console retry.
 
+**The robot panel answers "is anything arriving on the bus".** It appears only when the
+deployment has a robot configured (`/status` carries a `robot` section with `enabled`), sits
+under the task panel, and shows the two facts an operator needs before trusting the link -
+armed, and connected - plus the skip/refusal counters and the last command with its reason.
+The three acts are discover, select and arm; **arm is never automatic** and does not survive a
+restart, because a service that re-arms itself after a crash is a service that can move
+machinery without anyone present. "Test move" writes one synthetic target through the same
+bridge the pipeline uses and reads the registers back, which is the shortest honest answer to
+whether the controller is really there. The panel is read from the same `/status` poll as the
+liveness badge, so it cannot claim a link is up while the service is down. See
+`doc/robot-integration.md`.
+
 ## Endpoints
 
 | Endpoint | Purpose |

@@ -69,6 +69,14 @@ createApp({
     const signingIn = ref(false);
     const viewport = ref(null);
     const overlay = ref(null);
+    // The Modbus leg: null until /status answers, so the panel can tell "no robot
+    // configured" (enabled: false) from "not loaded yet".
+    const robot = ref(null);
+    const robotDevices = ref([]);
+    const robotHint = ref("");
+    const robotBusy = ref(false);
+    const robotMessage = ref("");
+    const robotMessageKind = ref("ok");
 
     let socket = null;
     let redrawQueued = false;
@@ -83,6 +91,20 @@ createApp({
         `/cameras/${encodeURIComponent(cameraId.value)}/stream` +
         `?ts=${streamNonce.value}`
     );
+
+    // "Skipped" is the sum of the quiet gates: disabled, unarmed, duplicate, throttled and
+    // backing off. A number that keeps climbing while the link is armed is the bridge
+    // deciding not to write, which is exactly what an operator needs to see.
+    const robotSkipped = computed(() => {
+      const counters = (robot.value && robot.value.counters) || null;
+      if (!counters) return 0;
+      return (
+        (counters.skipped_disabled || 0) +
+        (counters.skipped_unarmed || 0) +
+        (counters.skipped_duplicate || 0) +
+        (counters.skipped_backoff || 0)
+      );
+    });
 
     function colourFor(label) {
       if (!seenLabels.has(label)) {
@@ -293,13 +315,112 @@ createApp({
         }
         tracking.value = body.tracking || tracking.value;
         if (!tracking.value.enabled) tracks.value = [];
+        // The robot panel reads from the same poll: the link state, the counters and the
+        // last command are all properties of the service process, not of this page.
+        robot.value = body.robot || null;
       } catch (error) {
         liveState.value = "offline";
         frameAge.value = null;
       }
     }
 
+    // -- the Modbus leg ----------------------------------------------------
+    // Arming is a deliberate, visible act: the button says "arm", the pill says
+    // "armed", and a restart disarms. Nothing here decides safety by itself - the
+    // bridge applies the confidence window, the workspace bounds and the staleness
+    // rule to every frame regardless of what this panel shows.
+    function robotFlash(text, kind) {
+      robotMessage.value = text;
+      robotMessageKind.value = kind || "ok";
+      window.setTimeout(() => {
+        if (robotMessage.value === text) robotMessage.value = "";
+      }, 6000);
+    }
+
+    async function refreshRobot() {
+      try {
+        robot.value = await api("/robot");
+      } catch (error) {
+        robot.value = null;
+      }
+    }
+
+    async function toggleArm() {
+      if (!robot.value) return;
+      robotBusy.value = true;
+      try {
+        const body = await api("/robot/arm", {
+          method: "POST",
+          body: JSON.stringify({ armed: !robot.value.armed }),
+        });
+        robot.value = body;
+        robotFlash(body.armed ? "armed: detections will be written to the controller" : "disarmed");
+      } catch (error) {
+        robotFlash(error.message, "error");
+      } finally {
+        robotBusy.value = false;
+      }
+    }
+
+    async function discoverRobot() {
+      robotBusy.value = true;
+      try {
+        const body = await api("/robot/discover", {
+          method: "POST",
+          body: JSON.stringify({ hosts: [], port: null, timeout: 0.5 }),
+        });
+        robotDevices.value = body.reachable || [];
+        robotHint.value = body.hint || "";
+        if (!robotDevices.value.length) robotFlash("nothing answered on 502", "error");
+      } catch (error) {
+        robotFlash(error.message, "error");
+      } finally {
+        robotBusy.value = false;
+      }
+    }
+
+    async function selectRobot(device) {
+      robotBusy.value = true;
+      try {
+        robot.value = await api("/robot/target", {
+          method: "POST",
+          body: JSON.stringify({
+            host: device.host,
+            port: device.port,
+            unit_id: device.unit_id || 1,
+          }),
+        });
+        robotFlash(`target ${device.host}:${device.port} (${device.kind})`);
+      } catch (error) {
+        robotFlash(error.message, "error");
+        await refreshRobot();
+      } finally {
+        robotBusy.value = false;
+      }
+    }
+
+    async function testRobot() {
+      robotBusy.value = true;
+      try {
+        const body = await api("/robot/test", {
+          method: "POST",
+          body: JSON.stringify({ x_norm: 0.5, y_norm: 0.5 }),
+        });
+        const xy = body.readback && body.readback.xy ? body.readback.xy.join(", ") : "-";
+        robotFlash(
+          body.verified ? `verified: registers now ${xy}` : `written but not verified (${xy})`,
+          body.verified ? "ok" : "error"
+        );
+      } catch (error) {
+        robotFlash(error.message, "error");
+      } finally {
+        robotBusy.value = false;
+        refreshRobot();
+      }
+    }
+
     function retryStream() {
+
       // A closed MJPEG response leaves the <img> on its last frame; bumping the nonce
       // opens a new stream so a restarted capture comes back without a page reload.
       streamNonce.value += 1;
@@ -641,6 +762,18 @@ createApp({
       frameAge,
       liveState,
       pollHealth,
+      robot,
+      robotDevices,
+      robotHint,
+      robotBusy,
+      robotMessage,
+      robotMessageKind,
+      refreshRobot,
+      toggleArm,
+      discoverRobot,
+      selectRobot,
+      testRobot,
+      robotSkipped,
       retryStream,
       queries,
       applied,

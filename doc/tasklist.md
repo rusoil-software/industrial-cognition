@@ -415,15 +415,25 @@ below is CPU, and it is enough.*
   service discovery, prompt repository against real Postgres, and the full
   API → RabbitMQ → vision worker → Redis task path verified with a real JPEG (0.30 s, 2 detections).
   Six deployment bugs were found and fixed; see `doc/k8s.md` "Live run".
-  **Automated assertions (2026-11-28):** `scripts/e2e_pipeline.py` holds 31 checks that exit non-zero on
+  **Automated assertions (2026-11-28):** `scripts/e2e_pipeline.py` holds 38 checks that exit non-zero on
   failure — public probes, the auth gate, snapshot/stream framing, the prompt round-trip (restored in
   `finally`), pipeline counters and freshness, the vision hop, the WebSocket greeting and detection
-  envelope, and the robot leg through `RobotCommandManager` + `SimulatedTransport` down to the two
+  envelope, the robot API (discovery → target → arm → test move → register read-back, disarmed in
+  `finally`) and the robot leg through `RobotCommandManager` + `SimulatedTransport` down to the two
   register writes. `tests/e2e/test_live_deployment.py` is the pytest face (skips without `IC_E2E_URL`),
   and the CI `cluster` job runs the script in the api pod with `--skip-vision` because that job scales
-  the workers out. Verified live: 31 passed, 0 failed, 0 skipped. `scripts/smoke_auth.py` now returns its
-  verdict instead of always exiting 0. See `doc/e2e.md`. Remaining: real camera/OWLv2/Modbus hardware, and
-  the robot leg over a live Modbus server once a service actually calls `RobotCommandManager`.
+  the workers out. Verified live: 38 passed, 0 failed, 0 skipped. `scripts/smoke_auth.py` now returns its
+  verdict instead of always exiting 0. See `doc/e2e.md`. Remaining: real camera/OWLv2 hardware.
+
+* ✅ Modbus publication: the pipeline reaches a real controller. `src/robot/bridge.py` wires the tested
+  `RobotCommandManager` into the request loop (`PipelineRunner._publish` → robot sink), so an armed link
+  writes the target's registers over Modbus TCP as soon as a confident, fresh `metal_sheet` detection
+  arrives; every gate (enabled / armed / distinct target / confidence / workspace) and every refusal is
+  counted and reported. `src/robot/simulator.py` is a real Modbus TCP server (`python -m src.robot.simulator`)
+  shipped as `deployment-modbus-sim` in the dev overlay, and `src/api/robot.py` exposes discovery, target
+  selection, arming and a read-back test move on `/robot` (protected — arming moves machinery). The operator
+  console shows the link state, the discovered devices and the counters in a Robot panel. See
+  `doc/robot-integration.md`. Remaining: an RS-485 converter and the physical robot.
 * ✅ Observability Integration: Prometheus scrape endpoints on every service checkpoint.
   **Done (2026-11-28).** The API serves `/metrics` on its own port (unauthenticated, see
   `doc/observability.md` §2.2) with request counters/latency histograms, pipeline

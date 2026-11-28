@@ -69,9 +69,9 @@ param(
     [string]$Overlay = "dev",
     [int]$MemoryMB = 10240,
     [int]$Cpus = 8,
-    [switch]$PrintOnly,
-    [switch]$NoBrowser,
-    [switch]$NoRestore,
+    [Alias("print-only")][switch]$PrintOnly,
+    [Alias("no-browser")][switch]$NoBrowser,
+    [Alias("no-restore")][switch]$NoRestore,
     [int]$TimeoutSeconds = 180
 )
 

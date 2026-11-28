@@ -280,3 +280,25 @@ def test_manager_status_exposes_the_mapping() -> None:
 
     assert status["mapping"]["units_per_mm"] == 10.0
     assert status["link"]["connected"] is True
+
+def test_object_type_spelling_does_not_decide_whether_the_robot_moves() -> None:
+    """`metal sheet`, `metal_sheet` and `Metal-Sheet` are the same part.
+
+    The label comes from an operator-typed prompt, so an exact string comparison would
+    silently refuse every frame - which looks exactly like a broken link.
+    """
+    command_manager, _ = manager()
+
+    for spelling in ("metal_sheet", "metal sheet", "Metal-Sheet", " METAL  SHEET "):
+        result = command_manager.execute(payload(detection(object_type=spelling)))
+
+        assert result["executed"] is True, spelling
+        assert result["command"]["x_units"] == 13500
+
+
+def test_a_foreign_object_type_is_still_refused() -> None:
+    command_manager, _ = manager()
+
+    result = command_manager.execute(payload(detection(object_type="cardboard box")))
+
+    assert result["reason"] == "NO_TARGET"

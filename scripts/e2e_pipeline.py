@@ -68,6 +68,10 @@ PROBE_THRESHOLD = 0.37
 DEFAULT_BASE_URL = "http://localhost:8000"
 DEFAULT_CAMERA = "main"
 
+#: Normalised point used for the robot test move. Half the frame, so the millimetre
+#: value is the middle of the default 3000 mm workspace and cannot trip a bounds check.
+TEST_POINT = 0.5
+
 
 @dataclass
 class Check:
@@ -231,10 +235,20 @@ def check_prompt_roundtrip(run: Run, session: httpx.Client) -> None:
             stored.text[:120],
         )
 
-        fetched = _json_or_none(session.get(f"/cameras/{DEFAULT_CAMERA}/prompt", timeout=10)) or {}
-        queries = fetched.get("prompts") or []
-        labels = [query.get("label") for query in queries]
-        thresholds = [query.get("threshold") for query in queries]
+        # The write is committed in the request dependency's teardown, i.e. after the
+        # response body is produced, so the read that follows the PUT can legitimately
+        # arrive before the commit lands. Poll briefly instead of racing it.
+        deadline = time.monotonic() + 5.0
+        fetched: dict = {}
+        queries: list = []
+        while True:
+            fetched = _json_or_none(session.get(f"/cameras/{DEFAULT_CAMERA}/prompt", timeout=10)) or {}
+            queries = fetched.get("prompts") or []
+            labels = [query.get("label") for query in queries]
+            thresholds = [query.get("threshold") for query in queries]
+            if labels == [PROBE_QUERY] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
         run.record(
             "prompt round-trip preserves label and threshold",
             labels == [PROBE_QUERY] and thresholds and abs(thresholds[0] - PROBE_THRESHOLD) < 1e-6,
@@ -461,6 +475,82 @@ def check_modbus_leg(run: Run) -> None:
 # ---------------------------------------------------------------------------
 
 
+def check_visuals_robot_api(run: Run, session: httpx.Client) -> None:
+    """Assert the HTTP face of the Modbus leg, against a real controller or the simulator.
+
+    The check arms the link, writes one synthetic target through the same bridge the
+    pipeline uses, reads the registers back, and disarms again in `finally` - a run must
+    never leave a deployment armed.
+    """
+    status = _json_or_none(session.get("/robot"))
+    if not isinstance(status, dict):
+        run.record("GET /robot -> 200", False, "no JSON body")
+        return
+    run.record(
+        "GET /robot -> 200",
+        status.get("executable", True) is not False,
+        f"enabled={status.get('enabled')} target={status.get('target')}",
+    )
+    if not status.get("enabled"):
+        run.skip("robot link is armed in this deployment", "ROBOT_ENABLED is off")
+        return
+
+    discovery = _json_or_none(session.post("/robot/discover", json={"hosts": [], "port": None}))
+    devices = (discovery or {}).get("reachable") or []
+    run.record(
+        "discovery finds a controller",
+        bool(devices),
+        f"{len(devices)} device(s): {[d.get('host') for d in devices if isinstance(d, dict)]}",
+    )
+    if not devices:
+        run.skip("robot target selection", "nothing answered")
+        return
+
+    device = devices[0]
+    target = _json_or_none(
+        session.post(
+            "/robot/target",
+            json={"host": device.get("host"), "port": device.get("port"), "unit_id": device.get("unit_id", 1)},
+        )
+    )
+    run.record(
+        "POST /robot/target -> 200",
+        isinstance(target, dict) and bool(target.get("link", {}).get("connected")),
+        json.dumps(target)[:160],
+    )
+
+    try:
+        armed = _json_or_none(session.post("/robot/arm", json={"armed": True}))
+        run.record(
+            "POST /robot/arm -> armed",
+            bool((armed or {}).get("armed")),
+            json.dumps(armed)[:120],
+        )
+
+        expected = int(round(TEST_POINT * 3000.0 * 10.0))
+        moved = _json_or_none(session.post("/robot/test", json={"x_norm": TEST_POINT, "y_norm": TEST_POINT}))
+        moved = moved if isinstance(moved, dict) else {}
+        readback = moved.get("readback") or {}
+        run.record(
+            "POST /robot/test -> written",
+            bool(moved.get("executed")),
+            json.dumps({"reason": moved.get("reason"), "detail": moved.get("detail")})[:200],
+        )
+        run.record(
+            "the registers read back what was written",
+            moved.get("verified") is True
+            and list(readback.get("xy") or []) == [expected, expected],
+            f"xy={readback.get('xy')} expected={[expected, expected]} trigger={readback.get('trigger')}",
+        )
+    finally:
+        disarmed = _json_or_none(session.post("/robot/arm", json={"armed": False}))
+        run.record(
+            "POST /robot/arm -> disarmed",
+            isinstance(disarmed, dict) and disarmed.get("armed") is False,
+            json.dumps(disarmed)[:120],
+        )
+
+
 def _json_or_none(response: httpx.Response) -> Optional[Any]:
     try:
         return response.json()
@@ -501,6 +591,7 @@ def run_all(
     skip_vision: bool = False,
     skip_detection: bool = False,
     skip_modbus: bool = False,
+    skip_robot: bool = False,
 ) -> Run:
     """Run every check once, in pipeline order.
 
@@ -525,6 +616,10 @@ def run_all(
             else:
                 check_vision_hop(run, session, status, vision_timeout)
             cookie = session.cookies.get("ic_session", "")
+            if skip_robot:
+                run.skip("robot HTTP leg", "disabled with --skip-robot")
+            else:
+                check_visuals_robot_api(run, session)
         finally:
             session.close()
     finally:
@@ -569,6 +664,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--skip-vision", action="store_true", help="No inference runtime here.")
     parser.add_argument("--skip-detection", action="store_true", help="Skip the WebSocket.")
     parser.add_argument("--skip-modbus", action="store_true", help="Skip the robot leg.")
+    parser.add_argument("--skip-robot", action="store_true", help="Skip the robot HTTP API leg.")
     args = parser.parse_args(argv)
 
     run = run_all(
@@ -581,6 +677,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         skip_vision=args.skip_vision,
         skip_detection=args.skip_detection,
         skip_modbus=args.skip_modbus,
+        skip_robot=args.skip_robot,
     )
 
     print(f"e2e against {args.base_url}")

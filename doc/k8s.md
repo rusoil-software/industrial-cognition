@@ -46,6 +46,7 @@ k8s/
 │   ├── deployment-camera.yaml
 │   ├── deployment-vision.yaml
 │   ├── deployment-robot.yaml
+│   ├── deployment-modbus-sim.yaml   # Dev/test double: a real Modbus TCP server
 │   └── ingress.yaml
 ├── components/
 │   ├── monitoring/           # Optional: Prometheus, Grafana, Loki, Alloy
@@ -108,6 +109,20 @@ contains no `celery`, so a worker started from it dies with
 → `src.camera.schemas`. The two files cannot simply be merged into one list: `api.txt` pins
 `onnxruntime==1.24.4` while `vision.txt` pins `onnxruntime-gpu==1.24.4`, and pip cannot satisfy both.
 `k8s/scripts/build-images.sh` builds both images.
+
+### The Modbus simulator (`modbus-sim`)
+
+`deployment-modbus-sim.yaml` runs `src.robot.simulator` on the `api` image
+(`python -m src.robot.simulator --host 0.0.0.0 --port 502`). It is a **real** Modbus TCP
+server, not a stub: FC03/FC04/FC06/FC16, MBAP transaction echoes, and an `0x02` exception
+for addresses outside its register window — so the code under test speaks the protocol and
+nothing about the transport is mocked.
+
+It ships in `base` because it is inert until something points at it: `ROBOT_ENABLED` is `"0"`
+there, and only `k8s/overlays/dev/patches/robot-sim.yaml` turns the bridge on and points
+`MODBUS_HOST` at the Service. A production overlay that does not set those variables never
+opens a socket to it. Its probes are **TCP**, not HTTP, because an HTTP probe would get an
+exception PDU back and read as a liveness failure.
 
 ### Object storage (S3): why the image is not `minio/minio`
 

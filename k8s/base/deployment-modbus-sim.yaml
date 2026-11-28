@@ -1,0 +1,128 @@
+# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# author : Konstantin Ustiuzhanin
+# date   : 2026-Nov-28
+# ==============================================================================
+#
+# A Modbus TCP controller that does not exist, so the last hop of the pipeline can
+# be demonstrated, tested and seen from the console without a robot on the bench.
+#
+# It is the API image with a different command: `src/robot/simulator.py` is a real
+# Modbus TCP server (FC03/FC04/FC06/FC16, MBAP headers, exception PDUs), not a stub
+# that logs. That matters, because the client under test is the same `TcpTransport`
+# that will drive hardware - only the far end is fake.
+#
+# Why a Deployment rather than a sidecar: the API and the worker both talk to the
+# controller, the operator may re-point the bridge at runtime, and a pod that dies
+# should be restarted by the same mechanism as everything else.
+#
+# Register 0 answers 0x534D ("SM"). Discovery reads it to distinguish a controller
+# from any other port that happens to accept a connection - see
+# `doc/robot-integration.md` §5.
+#
+# `ROBOT_ENABLED=0` in the base ConfigMap keeps this deployment inert by default:
+# it is a test double, and a production overlay that leaves it running must not let
+# an armed link move a real machine through a simulator.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: modbus-sim
+  namespace: cogni-ns
+  labels:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: modbus-sim
+spec:
+  type: ClusterIP
+  ports:
+    - { name: modbus, port: 502, targetPort: modbus, protocol: TCP }
+  selector:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: modbus-sim
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: modbus-sim
+  namespace: cogni-ns
+  labels:
+    app.kubernetes.io/name: industrial-cognition
+    app.kubernetes.io/component: modbus-sim
+    app.kubernetes.io/part-of: industrial-cognition
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: industrial-cognition
+      app.kubernetes.io/component: modbus-sim
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: industrial-cognition
+        app.kubernetes.io/component: modbus-sim
+        app.kubernetes.io/part-of: industrial-cognition
+    spec:
+      serviceAccountName: data-services
+      automountServiceAccountToken: false
+      priorityClassName: industrial-cognition-standard
+      terminationGracePeriodSeconds: 10
+      # Kubernetes injects docker-link variables for every Service in the namespace, and a
+      # Service called `modbus-sim` would overwrite `MODBUS_SIM_PORT` with
+      # `tcp://<cluster-ip>:502` - which is exactly what happened on the first deploy
+      # (`ValueError: invalid literal for int() with base 10: 'tcp://10.100.149.59:502'`).
+      # Service links are a legacy discovery mechanism; nothing here uses them.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: modbus-sim
+          image: industrial-cognition/api:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python"]
+          args: ["-m", "src.robot.simulator", "--host", "0.0.0.0", "--port", "502"]
+          ports:
+            - { name: modbus, containerPort: 502, protocol: TCP }
+          env:
+            - name: MODBUS_SIM_WINDOW
+              value: "10000"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          # A TCP check, not an HTTP one: the protocol is binary and a probe that spoke
+          # HTTP to it would get an exception PDU and report the pod unhealthy.
+          readinessProbe:
+            tcpSocket: { port: modbus }
+            initialDelaySeconds: 1
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket: { port: modbus }
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+          resources:
+            requests: { cpu: 10m, memory: 48Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

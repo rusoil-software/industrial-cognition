@@ -52,6 +52,7 @@ from src.api.auth import get_settings as auth_settings
 from src.api.realtime import router as realtime_router
 from src.api.stream import router as stream_router
 from src.api.cameras import router as cameras_router
+from src.api.robot import router as robot_router
 from src.observability.metrics import (
     API_INFLIGHT,
     API_LATENCY,
@@ -115,6 +116,7 @@ app.include_router(prompts_router)
 app.include_router(realtime_router)
 app.include_router(stream_router)
 app.include_router(cameras_router)
+app.include_router(robot_router)
 app.include_router(auth_router)
 
 
@@ -233,7 +235,11 @@ def health() -> dict:
 @app.get("/status", tags=["Health"])
 def status() -> dict:
     """Detailed pipeline, throughput and fan-out snapshot."""
-    return {**runtime.pipeline_status(), "registry": runtime.registry_status()}
+    return {
+        **runtime.pipeline_status(),
+        "registry": runtime.registry_status(),
+        "robot": runtime.robot_status(),
+    }
 
 
 @app.get("/readyz", tags=["Health"], response_model=None)

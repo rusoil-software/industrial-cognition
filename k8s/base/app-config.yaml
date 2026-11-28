@@ -178,6 +178,21 @@ data:
   MODBUS_SIMULATED_LATENCY_MS: "0"
   MODBUS_HOST: ""
   MODBUS_PORT: "502"
+  MODBUS_TIMEOUT_SECONDS: "1.0"
+  # The bridge from detections to the controller (doc/robot-integration.md). Off in the
+  # base: a deployment that has not been pointed at a real controller must not write to
+  # one, and `modbus-sim` is a test double. The dev overlay turns it on against the
+  # simulator.
+  ROBOT_ENABLED: "0"
+  ROBOT_DRY_RUN: "0"
+  ROBOT_DISCOVERY_HOSTS: "modbus-sim,localhost,127.0.0.1,host.docker.internal"
+  # A moving part that is written five times a second floods a 9600-baud link, so the
+  # same target is written at most once per heartbeat unless it moved by more than the
+  # epsilon (in register units; 50 units = 5 mm at units_per_mm=10).
+  ROBOT_HEARTBEAT_SECONDS: "10"
+  ROBOT_MOVE_EPSILON_UNITS: "50"
+  ROBOT_MIN_INTERVAL_SECONDS: "0.0"
+  ROBOT_RETRY_BACKOFF_SECONDS: "5"
 
   # --------------------------------------------------------------- observability
   PROMETHEUS_MULTIPROC_DIR: "/tmp/prometheus"

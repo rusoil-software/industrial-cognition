@@ -150,6 +150,11 @@ def test_public_paths_stay_public(path: str) -> None:
         "/cameras/main/snapshot",
         "/status",
         "/ws/detections",
+        # Arming a Modbus link can move machinery: this one must never be reachable
+        # anonymously, and it is the reason `/robot` is in PROTECTED_PREFIXES.
+        "/robot",
+        "/robot/arm",
+        "/robot/test",
     ],
 )
 def test_data_paths_require_a_session(path: str) -> None:

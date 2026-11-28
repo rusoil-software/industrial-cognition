@@ -144,6 +144,22 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   pytest-protocol shim for pure logic (create it under a dotfile name, delete it after — it is
   not allowed to become a second test runner).
 
+## The Modbus leg (2026-11-28)
+
+- **`src/robot/` was a library nobody called.** The bridge (`src/robot/bridge.py`) is now wired into
+  `PipelineRunner._publish`, and `src/api/runtime.py` owns the single `RobotBridge` instance. If you
+  touch `_publish`, keep the robot sink after presence and before persistence, and keep it wrapped in
+  `try/except` — a consumer must never kill the capture loop.
+- **Arming is runtime state, never configuration.** `ROBOT_ENABLED` only builds the link; a restart
+  comes back disarmed on purpose. Do not make arming persistent without a physical interlock discussion.
+- **`/robot*` is session-protected** (`PROTECTED_PREFIXES`), because arming moves machinery. It is
+  pinned in `tests/api/test_auth.py` — the same rule as `/metrics` above.
+- **The simulator is a real server** (`src/robot/simulator.py`, `python -m src.robot.simulator`), which
+  is why the transport is genuinely exercised. If a test needs a controller, use it rather than mocking
+  `TcpTransport`; `SimulatedTransport` (PDU level) is for the pure-logic robot tests only.
+- **Discovery does not sweep subnets**; candidates come from `ROBOT_DISCOVERY_HOSTS`. A silent network
+  scan in an industrial VLAN is not a feature.
+
 ## Repo conventions
 
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.

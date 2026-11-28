@@ -98,6 +98,21 @@ class RobotMapping:
     stale_after_seconds: float = 2.0
 
 
+def normalise_object_type(value: object) -> str:
+    """Compare object types without caring how they were spelled.
+
+    The prompt that produces a detection is written by an operator, so the same part
+    arrives as `metal_sheet`, `metal sheet` or `Metal-Sheet` depending on who typed it.
+    Refusing every frame because of a space would look exactly like a dead link, so the
+    comparison lowercases and folds spaces and hyphens onto the underscore used in
+    `RobotMapping.allowed_types`.
+    """
+    text = str(value or "").strip().lower().replace("-", "_")
+    while "  " in text:
+        text = text.replace("  ", " ")
+    return text.replace(" ", "_")
+
+
 @dataclass(frozen=True, slots=True)
 class MoveCommand:
     """A validated move, ready to write."""
@@ -195,7 +210,8 @@ class RobotCommandManager:
         )
 
     def _is_actionable(self, detection: Any) -> bool:
-        if str(getattr(detection, "object_type", "")) not in self._mapping.allowed_types:
+        allowed = {normalise_object_type(item) for item in self._mapping.allowed_types}
+        if normalise_object_type(getattr(detection, "object_type", "")) not in allowed:
             return False
         return float(getattr(detection, "confidence", 0.0)) >= self._mapping.min_confidence
 

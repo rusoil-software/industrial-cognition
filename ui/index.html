@@ -281,6 +281,80 @@
           </table>
           <p v-else class="muted">Waiting for the first analysed frame…</p>
         </aside>
+
+        <aside class="panel robot-panel" v-if="robot && robot.enabled">
+          <h2>Robot link</h2>
+          <p class="muted">
+            Answers go to a Modbus controller. Nothing moves until the link is armed, and a
+            restart disarms it.
+          </p>
+
+          <div class="robot-state">
+            <span :class="['pill', robot.armed ? 'ok' : 'neutral']">
+              {{ robot.armed ? 'armed' : 'disarmed' }}
+            </span>
+            <span :class="['pill', robot.link.connected ? 'ok' : 'neutral']">
+              {{ robot.link.connected ? 'connected' : 'not connected' }}
+            </span>
+          </div>
+          <p class="muted robot-transport">{{ robot.link.transport }}</p>
+          <p v-if="robot.link.last_error" class="message error">{{ robot.link.last_error }}</p>
+
+          <div class="actions">
+            <button class="primary" @click="toggleArm" :disabled="robotBusy">
+              {{ robot.armed ? 'disarm' : 'arm' }}
+            </button>
+            <button class="ghost" @click="discoverRobot" :disabled="robotBusy">discover</button>
+            <button
+              class="ghost"
+              @click="testRobot"
+              :disabled="robotBusy || !robot.link.connected"
+              title="Write a synthetic target and read the registers back"
+            >
+              test move
+            </button>
+          </div>
+          <p v-if="robotMessage" :class="['message', robotMessageKind]">{{ robotMessage }}</p>
+
+          <div class="robot-devices" v-if="robotDevices.length">
+            <div
+              v-for="device in robotDevices"
+              :key="device.host + ':' + device.port"
+              class="registry-item"
+            >
+              <div class="robot-device-name">
+                <strong>{{ device.host }}:{{ device.port }}</strong>
+                <span class="muted"> · {{ device.kind }}</span>
+                <span class="muted"> · {{ device.latency_ms.toFixed(1) }} ms</span>
+              </div>
+              <button class="ghost" @click="selectRobot(device)" :disabled="robotBusy">
+                select
+              </button>
+            </div>
+          </div>
+          <p class="muted" v-if="robotHint">{{ robotHint }}</p>
+
+          <table class="applied">
+            <tbody>
+              <tr><th>written</th><td>{{ robot.counters.sent }}</td></tr>
+              <tr><th>refused</th><td>{{ robot.counters.refused }}</td></tr>
+              <tr><th>failed</th><td>{{ robot.counters.failed }}</td></tr>
+              <tr><th>skipped</th><td>{{ robotSkipped }}</td></tr>
+            </tbody>
+          </table>
+
+          <h3>Last command</h3>
+          <p class="muted" v-if="!robot.last">Nothing written yet.</p>
+          <p v-else class="robot-last">
+            <strong>{{ robot.last.reason }}</strong> · {{ robot.last.at }}
+            <template v-if="robot.last.command">
+              · x {{ robot.last.command.x_mm.toFixed(0) }} mm, y
+              {{ robot.last.command.y_mm.toFixed(0) }} mm
+            </template>
+            <br />
+            <span class="muted">{{ robot.last.detail }}</span>
+          </p>
+        </aside>
       </main>
 
       <footer class="footer">

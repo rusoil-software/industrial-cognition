@@ -55,6 +55,7 @@ resources:
   - deployment-camera.yaml
   - deployment-vision.yaml
   - deployment-robot.yaml
+  - deployment-modbus-sim.yaml
   - ingress.yaml
   - cronjob-retention.yaml
   # NOTE: `autoscaling.yaml`, `availability.yaml` and `networkpolicy.yaml` live

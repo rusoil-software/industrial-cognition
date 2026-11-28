@@ -68,12 +68,12 @@ param(
     [ValidateSet("dev", "prod")][string]$Overlay = "dev",
     [string]$Namespace = "cogni-ns",
     [string]$Tag = "dev",
-    [switch]$SkipCluster,
+    [Alias("skip-cluster")][switch]$SkipCluster,
     [switch]$Recreate,
-    [switch]$SkipBuild,
-    [switch]$NoCache,
+    [Alias("skip-build")][switch]$SkipBuild,
+    [Alias("no-cache")][switch]$NoCache,
     [switch]$Offline,
-    [switch]$NoConsole
+    [Alias("no-console")][switch]$NoConsole
 )
 
 # "Continue", not "Stop": under Stop, PowerShell 5.1 turns *any* stderr line from a native
