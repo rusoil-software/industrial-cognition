@@ -20,11 +20,12 @@ mechanism. Therefore:
 * **Kustomize** is chosen as the templating engine because it ships inside `kubectl` (`kubectl kustomize`,
   `kubectl apply -k`). There is **no extra tool to install** on an industrial server, no templating language,
   and every rendered manifest is valid, reviewable YAML.
-* `doc/vision.md` mentions Helm for production packaging. Helm is *not* required by any functional
-  requirement and adds a toolchain dependency, so it is deliberately deferred; the Kustomize overlays
-  (`k8s/overlays/dev`, `k8s/overlays/prod`) already provide environment-specific configuration and are the
-  packaging unit. Because Kustomize output is plain YAML, a future `helm template`-style wrapper can be added
-  without changing the manifests.
+* `doc/vision.md` once mentioned Helm for production packaging. **That line is withdrawn (2026-11-28): this
+  project does not use Helm and will not.** There is no chart, no `helm` invocation in
+  `install.ps1`/`install.sh`/`scripts/`, and no Helm-native consumer to satisfy. Helm is *not* required by
+  any functional requirement and would add a toolchain dependency to every target machine, so the Kustomize
+  overlays (`k8s/overlays/dev`, `k8s/overlays/prod`) are the packaging unit and the end of the question.
+  Because the output is plain YAML, nothing here would obstruct a wrapper later — but no one is owed one.
 
 Layout:
 

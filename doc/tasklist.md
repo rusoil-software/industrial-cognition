@@ -439,9 +439,14 @@ below is CPU, and it is enough.*
   standalone server. Verified live: all ten Prometheus targets `up`, app samples
   queryable. Monitoring stays off in the `dev` overlay by design - turn it on with
   `components: [../../components/monitoring]` when a dashboard is actually needed.
-* 🟡 Deployment Automation: Finalize Helm chart package for production deployment.
-  Superseded in practice by the Kustomize overlays (`doc/k8s.md` §1 explains why Helm is deferred); revisit
-  only if a Helm-native consumer appears.
+* ✅ Deployment Automation: Finalize Helm chart package for production deployment.
+  **Closed (2026-11-28): not doing this, by decision rather than by omission.** The project uses no Helm
+  anywhere — no chart, no `helm` invocation in `install.ps1`/`install.sh`/`scripts/`, no Helm-native
+  consumer — and will not adopt it. Kustomize is the packaging unit: it ships inside `kubectl`, so an
+  industrial server needs no extra toolchain, and the `dev`/`prod` overlays are already what both
+  installers apply. The line is struck rather than left amber so nobody re-opens it as unfinished work;
+  the rationale lives in `doc/k8s.md` §1. A future Helm-native consumer would be a new requirement, not
+  the completion of this one.
 
 ### **Stage 4: Tracked Issues (deferred until the MVP runs end to end)**
 

@@ -30,7 +30,10 @@ The system must be strictly layered to ensure Separation of Concerns (SRP):
 
 * **Language:** Python 3.9+ (Mandatory use of `asyncio`).
 * **AI/CV:** OpenCV 4.5+ linked against ONNX Runtime.
-* **Orchestration:** **Kubernetes (K8s)** deployment model using Helm charts.
+* **Orchestration:** **Kubernetes (K8s)** deployment model using **Kustomize** overlays (`k8s/base` plus
+  `k8s/overlays/dev` and `k8s/overlays/prod`), applied with `kubectl apply -k`. This project does not use
+  Helm (decision recorded 2026-11-28 in `doc/k8s.md` §1: Kustomize ships inside `kubectl`, so target
+  machines need no extra toolchain).
 * **Asynchronous Work:** Must utilize message queuing (RabbitMQ) for decoupling service components.
 
 ## 🛠️ Workflow & Development Standards
