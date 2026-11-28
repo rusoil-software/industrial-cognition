@@ -88,6 +88,34 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   Anchor replacements on a unique neighbouring line — `out = m(**inputs)` alone occurs 3 times.
 - Do not run the notebook from an agent session; the GPU is shared with the user's kernel.
 
+## Deployment, recovery and observability (2026-11-28)
+
+- **`install` builds, `console` restores.** `install.ps1` builds images, loads them, applies the
+  overlay, migrates and `rollout restart`s the four workloads; `scripts/console.ps1` brings the
+  cluster back (Docker engine → `minikube start` → `cluster-doctor.ps1 -Fix` → re-apply if the
+  deployment is gone) and only then port-forwards. Both share `scripts/cluster-up.ps1`.
+- **`-Offline` means "read the cache, never the network".** It pins `--base-image` to the cached
+  kicbase and `--kubernetes-version` to the profile's version, and sets the minikube update
+  prompts off. A target machine may have no outside access; do not add a pull to this path.
+- **A rebuilt image with the same tag does not replace running pods.** `imagePullPolicy:
+  IfNotPresent` plus an unchanged pod spec means no rollout, which is why "it downloads but does
+  not rebuild" looked true. The installer's `rollout restart` is the fix; `-NoCache` forces a
+  genuinely new build.
+- **`Get-Command <tool> -CommandType Application` can return two candidates** (here `docker.exe`
+  and an extension-less `docker` shim). Taking `$candidates[0]` builds a bogus command string.
+  `Resolve-NativeExe()` prefers `*.exe`; do not rename its local variable to `$exe` — PowerShell
+  variables are case-insensitive and it collides with the `[string]$Exe` parameter.
+- **Prometheus:** API `/metrics` (unauthenticated by design, see `doc/observability.md` §2.2),
+  vision worker `:9100` fed from prefork children through a queue sink, `redis-exporter:9121`,
+  MinIO `/minio/v2/metrics/cluster`. Monitoring stays **off** in the `dev` overlay; add
+  `components: [../../components/monitoring]` when a dashboard is actually needed.
+- **The assertion path is `scripts/e2e_pipeline.py`**, not the `scripts/smoke_*.py` files — those
+  print, it returns a verdict. 31 checks; run it inside the pod over stdin. The robot leg is
+  asserted through `RobotCommandManager` + `SimulatedTransport` because no running service calls
+  Modbus yet.
+- **No Helm.** Not deferred, not planned: no chart, no `helm` call anywhere, no native consumer.
+  Kustomize ships in `kubectl`, so target machines need no extra toolchain. See `doc/k8s.md` §1.
+
 ## Repo conventions
 
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.
