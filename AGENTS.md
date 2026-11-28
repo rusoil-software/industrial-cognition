@@ -116,6 +116,34 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
 - **No Helm.** Not deferred, not planned: no chart, no `helm` call anywhere, no native consumer.
   Kustomize ships in `kubectl`, so target machines need no extra toolchain. See `doc/k8s.md` §1.
 
+## Testing and CI (2026-11-28)
+
+- **`pytest` is not installed in `.venv`, and must not be installed there.** It is not part of
+  the served image either; `requirements/test.txt` is the CI-only surface. Consequences: any test
+  you write for the app *cannot* be executed locally through the normal path — shell scripts
+  (`scripts/e2e_pipeline.py`) and `python -c` inside a pod are the runnable faces.
+- **Before changing a contract, grep the tests that pin it.** Two red commits came from skipping
+  this: `src/api/auth.py`'s `PROTECTED_PREFIXES` was changed (to expose `/metrics`) while
+  `tests/api/test_auth.py` still asserted `/metrics` was protected, and `refresh_pipeline_metrics`
+  changed what a missing key means while `tests/observability/test_metrics.py` pinned the old
+  behaviour. `grep -rn "<path-or-metric-name>" tests/` costs seconds; a red `master` costs a push.
+- **`/metrics` is public by design and the decision is pinned twice** — it is absent from
+  `tests/api/test_auth.py`'s protected parametrisation (present in the public list) and
+  `tests/observability/test_metrics.py` asserts the neighbouring paths stay closed. Change both
+  or neither.
+- **Metrics semantics: counters keep, gauges expire.** A key missing from the pipeline snapshot
+  leaves its counter at the last sample (a counter that dropped to 0 would fake a restart and
+  make `rate()` spike) but rewrites fps/latency/in-flight gauges to `0.0` (a dead pipeline still
+  publishing 59.8 fps hides the fault). Gate "there is no pipeline" on `ic_pipeline_running`.
+  Both halves are pinned by named tests; do not relax one without the other.
+- **Metric objects are module-level singletons,** so a test that renders a fresh `Registry()`
+  still sees values left by earlier tests. Any "nothing was set yet" assertion is order-dependent
+  — seed the snapshot explicitly and assert the transition instead.
+- Local verification that does work here: syntax/import checks (`python -m compileall`,
+  `python -c "import src...; assert is_protected('/metrics') is False"`), and a throwaway
+  pytest-protocol shim for pure logic (create it under a dotfile name, delete it after — it is
+  not allowed to become a second test runner).
+
 ## Repo conventions
 
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.

@@ -126,13 +126,24 @@ def refresh_pipeline_metrics(snapshot: Mapping[str, Any]) -> None:
 
     Called by a registry collector at scrape time, not on the pipeline's own thread:
     the pipeline must never wait on metrics, and a scrape already pays the cost of
-    serialising the snapshot. Missing keys are skipped rather than defaulted to zero,
-    because a zero would read as "the pipeline is doing nothing" instead of "this
-    runner does not report that number".
+    serialising the snapshot.
+
+    The two halves of the snapshot get different treatment when a key is absent, and
+    the difference is the point:
+
+    * **Counters** (``frames_total``) are monotonic and keep their last sample. A
+      counter that vanished and reappeared as zero would look like a restart, and
+      ``rate()`` over that gap produces a nonsense spike.
+    * **Gauges describing the present** (``fps``, ``latency_ms``, dispatcher
+      ``in_flight``) fall back to zero. They describe *now*; a stopped pipeline that
+      keeps reporting 59.8 fps is a dashboard that lies, and it lies in the direction
+      that hides the fault. ``ic_pipeline_running`` carries the "there is no pipeline"
+      signal, so panels should gate on it rather than on a stale rate.
     """
     PIPELINE_RUNNING.set(1.0 if snapshot.get("running") else 0.0)
 
     pipeline = snapshot.get("pipeline") or {}
+
     counters = pipeline.get("counters") or {}
     for key in _PIPELINE_COUNTER_KEYS:
         value = counters.get(key)
@@ -141,23 +152,18 @@ def refresh_pipeline_metrics(snapshot: Mapping[str, Any]) -> None:
 
     rates = pipeline.get("rates") or {}
     for key in _PIPELINE_RATE_KEYS:
-        value = rates.get(key)
-        if value is not None:
-            PIPELINE_FPS.set(float(value), (key,))
+        PIPELINE_FPS.set(float(rates.get(key) or 0.0), (key,))
 
     latencies = pipeline.get("latency_ms") or {}
     for stage in _PIPELINE_LATENCY_STAGES:
         stage_stats = latencies.get(stage) or {}
         for quantile in _PIPELINE_QUANTILES:
-            value = stage_stats.get(quantile)
-            if value is not None:
-                PIPELINE_LATENCY.set(float(value), (stage, quantile))
+            PIPELINE_LATENCY.set(float(stage_stats.get(quantile) or 0.0), (stage, quantile))
 
-    in_flight = snapshot.get("in_flight")
-    if in_flight is not None:
-        # The dispatcher window is the back-pressure signal: when it is pinned at its
-        # limit, frames are being shed, which is a different problem from a slow model.
-        PIPELINE_IN_FLIGHT.set(float(in_flight))
+    # The dispatcher window is the back-pressure signal: when it is pinned at its
+    # limit, frames are being shed, which is a different problem from a slow model.
+    # Nothing in the window when nothing reports it, so zero is the honest value.
+    PIPELINE_IN_FLIGHT.set(float(snapshot.get("in_flight") or 0.0))
 
 
 # ------------------------------------------------------------------------ worker

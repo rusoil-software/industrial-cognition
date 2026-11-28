@@ -92,14 +92,24 @@ infrastructure exporters' own metrics.
 | `ic_api_inflight_requests` | gauge | - | concurrent requests (saturation) |
 | `ic_api_up` | gauge | - | the target is alive (1) |
 | `ic_pipeline_running` | gauge | - | 1 if the capture/detection pipeline started |
-| `ic_pipeline_frames_captured_total` | gauge | - | frames the pipeline has pulled from the source |
-| `ic_pipeline_frames_dispatched_total` | gauge | - | frames handed to the vision queue |
-| `ic_pipeline_detections_total` | gauge | - | detections produced since start |
+| `ic_pipeline_frames_total` | counter | `stage` (`captured`, `encoded`, `dispatched`, `completed`, `failed`, `dropped_capacity`, `dropped_stale`, `dropped_encode`, `shed_sampling`) | where frames are, and where they are being lost |
+| `ic_pipeline_fps` | gauge | `stage` (`capture_fps`, `dispatch_fps`, `completion_fps`) | throughput as the runner measures it |
+| `ic_pipeline_latency_ms` | gauge | `stage` (`end_to_end`, `queue`, `inference`, `encode`), `quantile` (`p50`, `p95`, `p99`, `max`) | where the time goes inside one frame |
+| `ic_pipeline_dispatcher_inflight` | gauge | - | frames inside the dispatcher window (back-pressure) |
 
 The pipeline numbers are read from the runtime snapshot at scrape time rather
 than pushed from the pipeline thread. They are already monotonic counters in the
-runner; exposing them as gauges keeps this change out of that code path, and
-Prometheus computes rates from them either way.
+runner; exposing them as metric counters keeps this change out of that code path,
+and Prometheus computes rates from them either way.
+
+**Missing values are not one policy.** Counters (`ic_pipeline_frames_total`) keep their
+last sample when a scrape finds them absent from the snapshot: a counter that briefly
+read zero would look like a restart, and `rate()` would turn that gap into a spike.
+Gauges that describe the present (`ic_pipeline_fps`, `ic_pipeline_latency_ms`,
+`ic_pipeline_dispatcher_inflight`) fall back to **zero**, because a stopped pipeline that
+keeps publishing 59.8 fps is a dashboard lying in the direction that hides the fault.
+`ic_pipeline_running` is the signal that there is no pipeline — panels should gate on it
+rather than trust a rate. `tests/observability/test_metrics.py` pins both halves.
 
 `route` is the **matched route template**
 (`/cameras/{camera_id}/prompt`), not the raw path: a per-camera path would

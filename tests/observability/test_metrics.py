@@ -106,8 +106,13 @@ def test_a_running_pipeline_is_copied_into_the_gauges(registry: Registry) -> Non
     assert _value(text, "ic_pipeline_dispatcher_inflight") == 7.0
 
 
-def test_a_pipeline_that_never_started_reports_zero_and_no_values() -> None:
-    """This is the shape `pipeline_status()` returns before the runner exists."""
+def test_a_pipeline_that_never_started_reports_zero_throughput() -> None:
+    """This is the shape `pipeline_status()` returns before the runner exists.
+
+    Only the gauges are asserted. The counters are module-level and keep their last
+    sample by design (see the test below), so their value here would depend on which
+    test ran earlier - an order-dependent assertion dressed up as a contract.
+    """
     registry = Registry()
     register_api_metrics(registry)
     refresh_pipeline_metrics({"running": False, "reason": "no camera configured"})
@@ -115,20 +120,24 @@ def test_a_pipeline_that_never_started_reports_zero_and_no_values() -> None:
     text = registry.render()
 
     assert _value(text, "ic_pipeline_running") == 0.0
-    assert "ic_pipeline_fps{" not in text
-    assert "ic_pipeline_frames_total{" not in text
+    assert _value(text, 'ic_pipeline_fps{stage="capture_fps"}') == 0.0
+    assert _value(text, 'ic_pipeline_fps{stage="dispatch_fps"}') == 0.0
+    assert _value(text, 'ic_pipeline_fps{stage="completion_fps"}') == 0.0
+    assert _value(text, 'ic_pipeline_latency_ms{stage="inference",quantile="p50"}') == 0.0
+    assert _value(text, "ic_pipeline_dispatcher_inflight") == 0.0
 
 
-def test_missing_numbers_are_skipped_rather_than_reported_as_zero(registry: Registry) -> None:
-    """A zero would read as "the pipeline is idle", which is a different claim.
+def test_a_counter_missing_from_the_snapshot_keeps_its_last_sample(registry: Registry) -> None:
+    """Counters are monotonic; a gap must not look like a restart.
 
-    The counters are module-level singletons, so the property under test is that a key
-    missing from the snapshot leaves the previous sample alone rather than resetting it.
+    A counter that dropped to zero because a scrape missed it would make `rate()`
+    produce a spike out of nothing, so the last sample stands until the runner reports
+    a new one - and the runner resets it itself when the pipeline restarts.
     """
+    refresh_pipeline_metrics(_snapshot())
+
     completed = 'ic_pipeline_frames_total{stage="completed"}'
-    capture_fps = 'ic_pipeline_fps{stage="capture_fps"}'
     before = _value(registry.render(), completed)
-    before_fps = _value(registry.render(), capture_fps)
 
     refresh_pipeline_metrics(
         {"running": True, "pipeline": {"counters": {"captured": 5}, "rates": {}}}
@@ -138,7 +147,24 @@ def test_missing_numbers_are_skipped_rather_than_reported_as_zero(registry: Regi
 
     assert _value(text, 'ic_pipeline_frames_total{stage="captured"}') == 5.0
     assert _value(text, completed) == before
-    assert _value(text, capture_fps) == before_fps
+
+
+def test_a_rate_missing_from_the_snapshot_is_reported_as_zero(registry: Registry) -> None:
+    """Gauges describe now, so they expire; counters do not.
+
+    A stopped pipeline that keeps publishing 59.8 fps is a dashboard that hides the
+    fault. `ic_pipeline_running` is the signal that there is no pipeline at all.
+    """
+    refresh_pipeline_metrics(_snapshot())
+    assert _value(registry.render(), 'ic_pipeline_fps{stage="capture_fps"}') == 59.8
+
+    refresh_pipeline_metrics({"running": False, "reason": "pipeline stopped"})
+
+    text = registry.render()
+
+    assert _value(text, "ic_pipeline_running") == 0.0
+    assert _value(text, 'ic_pipeline_fps{stage="capture_fps"}') == 0.0
+    assert _value(text, 'ic_pipeline_latency_ms{stage="end_to_end",quantile="p95"}') == 0.0
 
 
 def test_rescraping_the_same_snapshot_does_not_double_count(registry: Registry) -> None:

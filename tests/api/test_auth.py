@@ -122,7 +122,20 @@ def test_an_unset_login_token_never_matches() -> None:
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     "path",
-    ["/health", "/auth/login", "/auth/status", "/ui", "/ui/", "/ui/app.js", "/"],
+    [
+        "/health",
+        "/auth/login",
+        "/auth/status",
+        "/ui",
+        "/ui/",
+        "/ui/app.js",
+        "/",
+        # /metrics is public on purpose: Prometheus scrapes the pod IP and cannot present
+        # the console cookie, and mounting the session secret into the scraper would be a
+        # worse trade than an open counter page. doc/observability.md §2.2 argues it, and
+        # tests/observability/test_metrics.py pins the neighbouring paths stay closed.
+        "/metrics",
+    ],
 )
 def test_public_paths_stay_public(path: str) -> None:
     assert is_protected(path) is False
@@ -137,7 +150,6 @@ def test_public_paths_stay_public(path: str) -> None:
         "/cameras/main/snapshot",
         "/status",
         "/ws/detections",
-        "/metrics",
     ],
 )
 def test_data_paths_require_a_session(path: str) -> None:
