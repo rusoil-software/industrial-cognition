@@ -99,7 +99,13 @@ docker build \
 # (requirements/api.txt). Re-tagging the API image produced a "vision" image whose
 # worker died with `exec: "celery": executable file not found in $PATH`.
 log "Building ${vision_ref} from src/vision/Dockerfile.worker"
+# VISION_TORCH=1 additionally installs requirements/vision-torch.txt (~2.5 GB of
+# torch/torchvision) so the worker can run OWLv2 on the TensorRT/CUDA rungs. Off by
+# default: the worker serves the exported ONNX graph without it.
 docker build \
+  --build-arg "VISION_TORCH=${VISION_TORCH:-0}" \
+  --build-arg "VISION_GPU=${VISION_GPU:-0}" \
+  --build-arg "VISION_TRT=${VISION_TRT:-0}" \
   --file "${REPO_ROOT}/src/vision/Dockerfile.worker" \
   --tag "${vision_ref}" \
   --label "org.opencontainers.image.revision=$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)" \

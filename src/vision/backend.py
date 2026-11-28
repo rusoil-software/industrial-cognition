@@ -64,8 +64,10 @@ __all__ = [
     "Owl2OnnxBackend",
     "SyntheticBackend",
     "TextQuery",
+    "TorchOwl2Backend",
     "build_backend",
     "load_text_query",
+    "resolve_device",
 ]
 
 logger = logging.getLogger(__name__)
@@ -80,6 +82,25 @@ DEFAULT_TEXT_LENGTH = 16
 #: in view" forever. Failing loudly turns a silent production outage into an
 #: obvious startup error.
 FP16_SATURATION_THRESHOLD = 60000.0
+
+#: The three execution providers this deployment cares about, in the order the
+#: fallback chain should try them. ONNX Runtime runs a graph on the first provider
+#: that can execute each node, so putting TensorRT first does not prevent the CPU
+#: from handling the handful of nodes TensorRT cannot (it does not need to: the
+#: parser falls back per node to the next provider in the list).
+TRT_PROVIDER = "TensorrtExecutionProvider"
+CUDA_PROVIDER = "CUDAExecutionProvider"
+CPU_PROVIDER = "CPUExecutionProvider"
+
+#: Short names accepted in ``OWL2_EXECUTION_PROVIDER`` so a manifest can say
+#: ``tensorrt,cuda,cpu`` instead of the long ONNX Runtime identifiers.
+PROVIDER_ALIASES = {
+    "tensorrt": TRT_PROVIDER,
+    "trt": TRT_PROVIDER,
+    "cuda": CUDA_PROVIDER,
+    "gpu": CUDA_PROVIDER,
+    "cpu": CPU_PROVIDER,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +280,27 @@ def effective_cpu_count() -> int:
     return max(1, os.cpu_count() or 1)
 
 
+def _tensorrt_usable() -> bool:
+    """True when the TensorRT execution provider can actually be created.
+
+    ONNX Runtime lists ``TensorrtExecutionProvider`` whenever the wheel was compiled
+    with TensorRT support, which the official ``onnxruntime-gpu`` wheel always is.
+    Creating a session with it then fails unless the ``tensorrt`` Python package (or
+    ``libnvinfer``) is present, because the provider locates the builder libraries
+    through that module. Asking for the provider on an image without TensorRT
+    therefore turns a *fallback* decision into a startup crash, so the chain drops it
+    instead - and says why.
+    """
+    try:
+        import tensorrt  # noqa: F401  # type: ignore[import-not-found]
+
+        return True
+    except Exception:  # noqa: BLE001 - ImportError, OSError from a broken install
+        if os.getenv("OWL2_TRT_FORCE", "0").strip().lower() in ("1", "true", "yes"):
+            return True
+        return False
+
+
 class Owl2OnnxBackend:
     """OWLv2 on ONNX Runtime.
 
@@ -308,21 +350,63 @@ class Owl2OnnxBackend:
         self._providers: tuple[str, ...] = ()
 
     # -- lifecycle ---------------------------------------------------------
+    def _requested_chain(self) -> list[str]:
+        """Parse ``OWL2_EXECUTION_PROVIDER`` into an ordered provider chain.
+
+        The value is a comma-separated chain, not a single name, because that is how
+        ONNX Runtime thinks about hardware: ``tensorrt,cuda,cpu`` means "compile what
+        you can for TensorRT, keep the rest on CUDA, and let the CPU finish the nodes
+        nobody can accelerate". A single name keeps working and is treated as a
+        one-element chain.
+        """
+        raw = (self._requested_provider or "").strip()
+        if not raw:
+            return []
+        parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
+        return [PROVIDER_ALIASES.get(p.lower(), p) for p in parts]
+
     def _provider_choice(self) -> list[str]:
         import onnxruntime as ort
 
-        available = ort.get_available_providers()
-        if self._requested_provider:
-            if self._requested_provider not in available:
-                raise RuntimeError(
-                    f"OWL2_EXECUTION_PROVIDER={self._requested_provider!r} is not "
-                    f"available; installed providers are {available}. Install "
-                    "onnxruntime-gpu for CUDAExecutionProvider."
+        available = list(ort.get_available_providers())
+        requested = self._requested_chain()
+        if TRT_PROVIDER in requested and not _tensorrt_usable():
+            logger.warning(
+                "TensorRT was requested but the tensorrt package is not importable; "
+                "dropping %s from the provider chain (set OWL2_TRT_FORCE=1 to try "
+                "anyway)",
+                TRT_PROVIDER,
+            )
+            requested = [name for name in requested if name != TRT_PROVIDER]
+        if requested:
+            chosen = [name for name in requested if name in available]
+            missing = [name for name in requested if name not in available]
+            if missing:
+                # Not fatal: a machine without TensorRT is a machine that runs on
+                # CUDA, and a machine without CUDA runs on the CPU. Printing the
+                # installed set is what makes the downgrade visible instead of
+                # mysterious ("why is it slow?").
+                logger.warning(
+                    "OWL2_EXECUTION_PROVIDER asked for %s but the runtime offers "
+                    "only %s; continuing with %s",
+                    missing,
+                    available,
+                    chosen or [CPU_PROVIDER],
                 )
-            return [self._requested_provider]
-        if "CUDAExecutionProvider" in available:
-            return ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        return ["CPUExecutionProvider"]
+            if not chosen:
+                chosen = [CPU_PROVIDER]
+        elif TRT_PROVIDER in available and _tensorrt_usable():
+            chosen = [TRT_PROVIDER, CUDA_PROVIDER]
+        elif CUDA_PROVIDER in available:
+            chosen = [CUDA_PROVIDER]
+        else:
+            chosen = []
+        if CPU_PROVIDER not in chosen:
+            # ONNX Runtime requires a provider that can run anything the accelerated
+            # ones reject, otherwise session creation fails on the first unsupported
+            # node. The CPU entry costs nothing when it is never reached.
+            chosen.append(CPU_PROVIDER)
+        return chosen
 
     def _provider_spec(self, chosen: list[str]) -> list:
         """Providers with per-provider options for session creation.
@@ -330,10 +414,21 @@ class Owl2OnnxBackend:
         The CUDA options are the ones that matter on a small laptop GPU: growing the
         arena only as requested avoids pinning a large block up front, and the
         heuristic convolution search is far cheaper than exhaustive on first run.
+
+        TensorRT needs three things that are easy to get wrong:
+
+        * an engine cache, or every process restart re-compiles the graph (tens of
+          seconds to minutes for a 3600-query OwlViT graph);
+        * a cache directory that actually exists - the worker runs with a read-only
+          root filesystem, so the default is `/tmp` and a failure to create it
+          disables caching rather than crashing the session;
+        * fp16 explicitly, because this graph's text path saturates at fp16 (see
+          `FP16_SATURATION_THRESHOLD`), so precision is opt-in via
+          ``OWL2_TRT_FP16=1`` and off by default.
         """
         spec: list = []
         for name in chosen:
-            if name == "CUDAExecutionProvider":
+            if name == CUDA_PROVIDER:
                 spec.append(
                     (
                         name,
@@ -344,9 +439,42 @@ class Owl2OnnxBackend:
                         },
                     )
                 )
+            elif name == TRT_PROVIDER:
+                spec.append((name, self._tensorrt_options()))
             else:
                 spec.append(name)
         return spec
+
+    @staticmethod
+    def _tensorrt_options() -> dict:
+        """TensorRT provider options, with engine caching enabled when possible."""
+        options = {
+            # The parser reports progress and per-node failures at lower severities;
+            # keep the worker log readable.
+            "trt_engine_cache_enable": "1",
+            "trt_timing_cache_enable": "1",
+            "trt_builder_optimization_level": os.getenv("OWL2_TRT_LEVEL", "3"),
+            "trt_max_workspace_size": os.getenv("OWL2_TRT_WORKSPACE", str(2 << 30)),
+            "trt_detailed_build_log": "0",
+        }
+        if os.getenv("OWL2_TRT_FP16", "0").strip().lower() in ("1", "true", "yes"):
+            options["trt_fp16_enable"] = "1"
+        cache = Path(os.getenv("OWL2_TRT_CACHE", "/tmp/owl2-trt"))
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            options["trt_engine_cache_path"] = str(cache)
+        except OSError as exc:
+            # Read-only root filesystem without a writable /tmp: TensorRT still runs,
+            # it just pays the build cost on every start.
+            logger.warning(
+                "TensorRT engine cache at %s is not writable (%s); engines will be "
+                "rebuilt on every worker start",
+                cache,
+                exc,
+            )
+            options["trt_engine_cache_enable"] = "0"
+            options["trt_timing_cache_enable"] = "0"
+        return options
 
     def _ensure_session(self):
         if self._session is not None:
@@ -512,6 +640,266 @@ class Owl2OnnxBackend:
             )
 
 
+#: The device ladder, best first. ``auto`` walks it and stops at the first rung the
+#: machine can actually serve, which is what a deployment wants: the same image runs
+#: on a workstation with a GPU and on a laptop without one.
+DEVICE_CHOICES = ("auto", "tensorrt", "cuda", "cpu")
+
+
+def _import_torch():
+    """Import torch, or return ``None``.
+
+    The pinned worker image does not install torch unless the transformers backend is
+    enabled, so every caller must treat its absence as a configuration state rather
+    than a crash.
+    """
+    try:
+        import torch  # noqa: PLC0415 - optional dependency, imported lazily
+
+        return torch
+    except Exception:  # noqa: BLE001 - a missing or broken torch is the same outcome
+        return None
+
+
+def resolve_device(requested: Optional[str] = None) -> tuple[str, str, str]:
+    """Resolve the inference device and engine.
+
+    Returns:
+        ``(device, engine, reason)`` where ``device`` is what to pass to ``.to()``,
+        ``engine`` is one of ``tensorrt``/``cuda``/``cpu``, and ``reason`` explains a
+        downgrade (empty when the request was served as asked).
+
+    The ladder exists because the three rungs differ by an order of magnitude in
+    throughput, not in correctness: the same weights produce the same boxes whether
+    they run through a TensorRT engine, eager CUDA, or the CPU.
+    """
+    wanted = (requested or os.getenv("VISION_DEVICE", "auto")).strip().lower()
+    if wanted not in DEVICE_CHOICES:
+        wanted = "auto"
+
+    torch = _import_torch()
+    if torch is None:
+        return "cpu", "cpu", "torch is not installed; the transformers backend cannot run"
+
+    cuda_available = bool(torch.cuda.is_available())
+
+    if wanted == "cpu":
+        return "cpu", "cpu", ""
+    if wanted in ("cuda", "gpu"):
+        if cuda_available:
+            return "cuda", "cuda", ""
+        return "cpu", "cpu", "no CUDA device is visible; using the CPU rung"
+    if wanted in ("tensorrt", "trt"):
+        if not cuda_available:
+            return "cpu", "cpu", "TensorRT needs a CUDA device; using the CPU rung"
+        if _tensorrt_available():
+            return "cuda", "tensorrt", ""
+        return (
+            "cuda",
+            "cuda",
+            "torch-tensorrt is not installed; using eager CUDA (install torch-tensorrt "
+            "for the TensorRT rung)",
+        )
+
+    # auto
+    if not cuda_available:
+        return "cpu", "cpu", "no CUDA device is visible; using the CPU rung"
+    if _tensorrt_available():
+        return "cuda", "tensorrt", ""
+    return "cuda", "cuda", "torch-tensorrt is not installed; using eager CUDA"
+
+
+def _tensorrt_available() -> bool:
+    try:
+        import torch_tensorrt  # noqa: F401, PLC0415 - capability probe
+
+        return True
+    except Exception:  # noqa: BLE001 - not installed or not loadable
+        return False
+
+
+class TorchOwl2Backend:
+    """OWLv2 through ``transformers``, on the fastest device this machine can serve.
+
+    Why this exists next to the ONNX artifact:
+
+    * the exported graph bakes the text query in at export time - changing a prompt
+      means re-exporting the model, which is why the operator console's prompt editor
+      and the graph disagree about what is being asked for;
+    * the transformers path takes the prompt per call, so a camera's prompts and
+      thresholds are applied without a rebuild;
+    * the exported artifact only has a CUDA provider and a CPU one. This backend adds
+      the TensorRT rung and keeps the same text-per-call contract.
+
+    It is deliberately lazy: construction does no I/O, so ``build_backend`` can be
+    called at import time and a machine without torch still reports a useful status.
+    """
+
+    name = "owl2-torch"
+
+    def __init__(
+        self,
+        model_id: Optional[str] = None,
+        *,
+        device: Optional[str] = None,
+        text_query: TextQuery | None = None,
+    ) -> None:
+        self.model_id = (
+            model_id
+            or os.getenv("VISION_MODEL_ID", "").strip()
+            or "google/owlv2-base-patch16-ensemble"
+        )
+        self.device, self.engine, self.reason = resolve_device(device)
+        self._text_query = text_query
+        self._model = None
+        self._torch = None
+        self._dtype = None
+
+    # -- lifecycle --------------------------------------------------------- #
+
+    def _ensure_model(self):
+        if self._model is not None:
+            return self._model
+
+        torch = _import_torch()
+        if torch is None:
+            raise RuntimeError(
+                "VISION_BACKEND=owl2-torch requires torch and transformers in the "
+                "worker image (requirements/vision.txt)"
+            )
+        try:
+            from transformers import Owlv2ForObjectDetection  # noqa: PLC0415
+        except Exception as exc:  # noqa: BLE001 - report the real import error
+            raise RuntimeError(
+                f"the transformers backend needs the transformers package: {exc}"
+            ) from exc
+
+        self._dtype = torch.float16 if self.engine != "cpu" else torch.float32
+        logger.info(
+            "loading %s on %s (%s) as %s",
+            self.model_id,
+            self.device,
+            self.engine,
+            self._dtype,
+        )
+        model = Owlv2ForObjectDetection.from_pretrained(
+            self.model_id, torch_dtype=self._dtype
+        )
+        model = model.to(self.device).eval()
+
+        if self.engine == "tensorrt":
+            model = self._compile_tensorrt(model)
+        self._torch = torch
+        self._model = model
+        return model
+
+    def _compile_tensorrt(self, model):
+        """Compile the forward pass with torch-tensorrt, or fall back to eager CUDA.
+
+        TensorRT builds its engine on the first forward, so the compile call itself is
+        cheap and the cost lands in :meth:`warmup`. A failure here is not fatal: eager
+        CUDA is a correct, slower rung of the same ladder.
+        """
+        try:
+            import torch_tensorrt  # noqa: F401, PLC0415 - the backend resolves it
+
+            logger.info("compiling the model with torch-tensorrt (first call builds the engine)")
+            return self._torch.compile(model, backend="tensorrt")
+        except Exception as exc:  # noqa: BLE001 - degrade, never fail
+            logger.warning(
+                "torch-tensorrt compilation unavailable (%s); using eager CUDA", exc
+            )
+            self.engine = "cuda"
+            self.reason = f"torch-tensorrt failed: {exc}"
+            return model
+
+    def warmup(self) -> None:
+        """Run one forward so the lazy load, the engine build and any fp16 cast happen
+        before the first real frame - otherwise the first capture is seconds slower and
+        looks like a dropped frame."""
+        torch = _import_torch()
+        if torch is None:
+            raise RuntimeError("torch is not installed")
+        dummy = np.zeros((1, 3, 960, 960), dtype=np.float32)
+        self.infer(dummy)
+
+    def close(self) -> None:
+        self._model = None
+
+    # -- inference --------------------------------------------------------- #
+
+    def infer(
+        self,
+        pixel_values: np.ndarray,
+        text_query: TextQuery | None = None,
+    ) -> InferenceOutput:
+        """One forward pass; returns the same raw shapes the ONNX path returns.
+
+        ``pixel_values`` is already normalised and batched by the worker
+        (`src.vision.preprocess`), so the processor is deliberately not used here: two
+        preprocessing paths would be two sources of truth for what the model sees.
+        """
+        # Validate before loading: a caller passing the wrong shape or no prompt should
+        # get that answer without waiting for a 600 MB download.
+        if pixel_values.ndim != 4:
+            raise ValueError(
+                f"expected a (N, 3, H, W) batch, got shape {pixel_values.shape}"
+            )
+
+        query = text_query or self._text_query
+        if query is None:
+            raise ValueError(
+                "the transformers backend needs a text query; pass one or set "
+                "OWL2_TEXT_IDS_PATH"
+            )
+        ids, mask = query.as_arrays()
+
+        torch = _import_torch()
+        if torch is None:
+            raise RuntimeError(
+                "VISION_BACKEND=owl2-torch requires torch and transformers in the "
+                "worker image (requirements/vision.txt)"
+            )
+        model = self._ensure_model()
+        torch = self._torch
+
+        with torch.no_grad():
+            inputs = torch.from_numpy(np.ascontiguousarray(pixel_values, dtype=np.float32))
+            out = model(
+                pixel_values=inputs.to(self.device, self._dtype),
+                input_ids=torch.from_numpy(ids).to(self.device),
+                attention_mask=torch.from_numpy(mask).to(self.device),
+            )
+
+        logits = out.logits.float().cpu().numpy()
+        pred_boxes = out.pred_boxes.float().cpu().numpy()
+        Owl2OnnxBackend._assert_not_saturated(logits)
+        return InferenceOutput(logits=logits, pred_boxes=pred_boxes)
+
+    # -- status ------------------------------------------------------------ #
+
+    @property
+    def text_query(self) -> Optional[TextQuery]:
+        return self._text_query
+
+    @property
+    def precision(self) -> str:
+        return "float16" if self.engine != "cpu" else "float32"
+
+    def status(self) -> dict:
+        """What ``/status`` reports; loading is deferred, so it says so instead of
+        pretending the model is resident."""
+        return {
+            "backend": self.name,
+            "model_id": self.model_id,
+            "device": self.device,
+            "engine": self.engine,
+            "precision": self.precision,
+            "loaded": self._model is not None,
+            "reason": self.reason or None,
+        }
+
+
 class SyntheticBackend:
     """Deterministic stand-in for load tests and pipeline tests.
 
@@ -583,11 +971,40 @@ def build_backend(
 ) -> InferenceBackend:
     """Construct the backend named by ``VISION_BACKEND`` (``owl2`` by default).
 
-    ``synthetic`` exists so the orchestration can be load-tested and unit-tested
-    without the 293 MB model or a GPU; it must never be selected in production,
-    which is why the default is ``owl2`` and the choice is logged.
+    Kinds:
+
+    * ``owl2`` / ``owl2-onnx`` / ``onnx`` - the exported graph through ONNX Runtime.
+    * ``owl2-torch`` / ``torch`` / ``transformers`` - OWLv2 through transformers, on
+      the best device :func:`resolve_device` can serve (TensorRT, then CUDA, then CPU).
+    * ``auto`` - ``owl2-torch`` when torch is importable, otherwise the ONNX graph.
+      This is what the deployment sets: the same image serves a GPU node and a CPU one.
+    * ``synthetic`` - exists so the orchestration can be load-tested and unit-tested
+      without the 293 MB model or a GPU; it must never be selected in production.
     """
     resolved = (kind or os.getenv("VISION_BACKEND", "owl2")).strip().lower()
+
+    if resolved == "auto":
+        # The deployment default. Logged, because a silent downgrade to the ONNX graph
+        # on a machine that was supposed to have torch is exactly the kind of change a
+        # performance regression report needs to be able to see.
+        resolved = "owl2-torch" if _import_torch() is not None else "owl2"
+        logger.info("VISION_BACKEND=auto resolved to %s", resolved)
+
+    if resolved in ("owl2-torch", "torch", "transformers"):
+        if text_query is None:
+            # Not fatal here, unlike the ONNX path: the transformers backend takes the
+            # prompt per call, and a pipeline that always sends per-camera queries does
+            # not need a baked-in one. Missing tokeniser files are therefore logged,
+            # not raised.
+            try:
+                text_query = load_text_query()
+            except Exception as exc:  # noqa: BLE001 - reported, not fatal
+                logger.info(
+                    "no tokenised prompt available (%s); the worker will pass "
+                    "per-camera queries",
+                    exc,
+                )
+        return TorchOwl2Backend(model_path, text_query=text_query)
 
     if resolved in ("synthetic", "mock", "fake"):
         logger.warning(
@@ -628,5 +1045,6 @@ def build_backend(
         )
 
     raise ValueError(
-        f"unknown VISION_BACKEND={resolved!r}; expected 'owl2' or 'synthetic'"
+        f"unknown VISION_BACKEND={resolved!r}; expected 'owl2', 'owl2-torch', "
+        "'auto' or 'synthetic'"
     )

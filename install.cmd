@@ -6,6 +6,10 @@ rem Windows wrapper for install.ps1: build, deploy, migrate, then open the conso
 rem
 rem Passes -ExecutionPolicy Bypass for this invocation only, because a fresh Windows
 rem install refuses to run unsigned .ps1 files ("is not digitally signed").
+rem
+rem Argument form: PowerShell's -File binder accepts "--build" and "--build all", but
+rem silently DROPS the "=" form ("--build=all"), leaving the switch unset with no error.
+rem Use a space, or the PowerShell-style "-Build all".
 
 setlocal
 set "SCRIPT=%~dp0install.ps1"

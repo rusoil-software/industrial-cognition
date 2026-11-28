@@ -1,0 +1,36 @@
+# Torch-based inference stack for the vision worker.
+#
+# This file is NOT installed by default. It is the price of the `owl2-torch` backend
+# (`src/vision/backend.py::TorchOwl2Backend`), which is the only way to run OWLv2 on
+# the TensorRT and CUDA rungs with the per-call prompts the operator console edits.
+#
+# Why it is separate rather than folded into requirements/vision.txt:
+#
+#   torch + torchvision are ~2.5 GB of wheels. The worker image deliberately avoided
+#   them because it never executed PyTorch - it ran the exported ONNX graph. Adding
+#   them unconditionally would triple the image for every deployment, including the
+#   ones that stay on the ONNX rung and on CI (which builds this image on every run).
+#
+# Enable it with the build argument:
+#
+#   docker build --build-arg VISION_TORCH=1 -f src/vision/Dockerfile.worker .
+#
+# and then select the backend:
+#
+#   VISION_BACKEND=auto      # owl2-torch when torch imports, else the ONNX graph
+#   VISION_DEVICE=auto       # TensorRT, then CUDA, then CPU
+#
+# The CUDA 12.1 wheel index is pinned because the deployment targets CUDA 12.x
+# (`torch.version.cuda` is reported in `/status`). A machine without a GPU installs
+# the same wheels and runs the CPU rung; nothing else changes.
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.4.1
+torchvision==0.19.1
+# TensorRT is NOT listed here on purpose. `torch-tensorrt` pins an exact torch build
+# and a CUDA minor version, so a wrong pair fails at engine build time with an error
+# that looks like a model bug. Install it next to a known-good torch when the target
+# machine actually has the GPU, and the backend will pick it up:
+#
+#   pip install torch-tensorrt==2.4.0 --extra-index-url https://download.pytorch.org/whl/cu121
+#
+# Without it `VISION_DEVICE=auto` resolves to eager CUDA and says so in `/status`.

@@ -73,6 +73,7 @@ param(
     [Alias("skip-build")][switch]$SkipBuild,
     [Alias("no-cache")][switch]$NoCache,
     [switch]$Offline,
+    [string]$Gpus = "",
     [Alias("no-console")][switch]$NoConsole
 )
 
@@ -171,7 +172,7 @@ foreach ($tool in @("docker", "minikube", "kubectl")) {
 # Docker Desktop and the console never did, so a Docker restart left the console dead
 # until somebody ran the installer again.
 $clusterUp = Join-Path $RepoRoot "scripts/cluster-up.ps1"
-& $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Recreate:$Recreate -SkipMinikube:$SkipCluster -Offline:$Offline
+& $clusterUp -MemoryMB $MemoryMB -Cpus $Cpus -Recreate:$Recreate -SkipMinikube:$SkipCluster -Offline:$Offline -Gpus $Gpus
 if ($LASTEXITCODE -ne 0) {
     Fail "the cluster could not be brought up (see the output above)."
 }
@@ -206,11 +207,31 @@ if (-not $SkipBuild) {
         $cacheFlags = @("--no-cache")
         Ok "layer cache disabled (-NoCache)"
     }
+    # The torch inference rung is opt-in (see requirements/vision-torch.txt): it costs
+    # ~2.5 GB in the worker image. Set VISION_TORCH=1 in the environment to build it
+    # into the image; VISION_BACKEND=owl2-torch then becomes selectable at run time.
+    $visionTorch = if ($env:VISION_TORCH) { $env:VISION_TORCH } else { "0" }
+    if ($visionTorch -ne "0") {
+        Warn "VISION_TORCH=$visionTorch - the worker image will install torch (about 2.5 GB)"
+    }
+    # The CUDA runtime is opt-in for the same reason (a few hundred MB of shared
+    # libraries). VISION_GPU=1 makes `onnxruntime-gpu` able to publish
+    # CUDAExecutionProvider instead of silently serving on the CPU.
+    $visionGpu = if ($env:VISION_GPU) { $env:VISION_GPU } else { "0" }
+    if ($visionGpu -ne "0") {
+        Ok "VISION_GPU=$visionGpu - the worker image will carry the CUDA 12 / cuDNN 9 runtime"
+    }
+    # TensorRT is the top rung of the ONNX provider chain. Opt-in for the same reason
+    # torch is: engines are keyed to one (GPU, driver, TensorRT) triple.
+    $visionTrt = if ($env:VISION_TRT) { $env:VISION_TRT } else { "0" }
+    if ($visionTrt -ne "0") {
+        Ok "VISION_TRT=$visionTrt - the worker image will carry the TensorRT runtime"
+    }
     Invoke-Checked "api image build" {
         docker build @cacheFlags -f src/api/Dockerfile -t $apiImage .
     }
     Invoke-Checked "vision image build" {
-        docker build @cacheFlags -f src/vision/Dockerfile.worker -t $visionImage .
+        docker build @cacheFlags --build-arg "VISION_TORCH=$visionTorch" --build-arg "VISION_GPU=$visionGpu" --build-arg "VISION_TRT=$visionTrt" -f src/vision/Dockerfile.worker -t $visionImage .
     }
 } else {
     Step "images (-SkipBuild: reusing what is already in the Docker daemon)"

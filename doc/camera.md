@@ -159,7 +159,8 @@ stream stops. So the console does not rely on the image to answer "is it live?":
   age of the newest captured frame: `live` under 5 s, `stale` beyond that, `camera offline`
   when capture is not running, `waiting for a frame` when it runs but has produced none, and
   `capturing another camera` when the pipeline follows a different camera than the one
-  selected. The same interval carries the tracking state (`tracking kcf` or `tracking off`).
+  selected. The same interval carries the tracking state (`tracking bytetrack` or
+  `tracking off`).
 - `/cameras` entries carry `last_frame_age_seconds` and `streaming`.
 - `/cameras/{id}/stream` closes the response after `STREAM_IDLE_TIMEOUT` (15 s) without a new
   frame, so the image does not pretend to be live; the console re-opens it after 5 seconds.
@@ -168,8 +169,13 @@ stream stops. So the console does not rely on the image to answer "is it live?":
 
 On a GPU-less host one inference takes seconds, which makes detection boxes look frozen on a
 moving object. The capture process therefore runs a per-camera *tracker pool*: every
-inference seeds an OpenCV tracker per detection, and the trackers are advanced at `TRACK_FPS`
-(10) on the newest frames.
+inference seeds ByteTrack tracks from its detections, and the tracks are advanced (Kalman
+prediction only) at `TRACK_FPS` (10) on the newest frames.
+
+- `src/vision/tracking.py` is ByteTrack, not an image tracker: it associates detections to
+  tracks and filters their geometry, so a track can only be extended by a detection. The
+  OpenCV KCF/CSRT/MIL trackers were removed because they report success on a still frame —
+  a box seeded once never expired and the dev replay showed a rectangle frozen forever.
 
 - `src/vision/tracking.py` publishes `{"type": "tracks", ...}` messages that carry the same
   normalised geometry keys as detections plus `track_id`, `age` and `stale`.
@@ -189,12 +195,12 @@ inference seeds an OpenCV tracker per detection, and the trackers are advanced a
   the operator cannot tell which to trust.
 - The seed frame is the *newest* frame, not the one the detection came from: on CPU the
   detection is seconds old, and seeding a stale frame would put every box in the wrong place.
-- Tracker choice is `TRACKER_TYPE` (`kcf` by default, then `csrt`, then `mil`). KCF is the
-  default because CSRT costs several times more per update and this runs next to inference.
-  With no tracker installed, `TRACKING_ENABLED=0`, or a bad name, capture and detection keep
-  working and the console says `tracking off` with the reason in `/status` (`tracking.reason`).
-- The trackers live in `opencv-contrib-python-headless`, which is why `requirements/api.txt`
-  pins the contrib build of the same OpenCV version.
+- Tracker configuration is `TRACKER_TYPE` (`bytetrack`, the only implementation) plus the
+  `TRACK_*` association and expiry knobs listed in `doc/k8s.md`. With tracking disabled
+  (`TRACKING_ENABLED=0`) or a bad name, capture and detection keep working and the console
+  says `tracking off` with the reason in `/status` (`tracking.reason`).
+- The pool no longer needs a contrib OpenCV build; `requirements/api.txt` still pins the
+  contrib wheel because the camera preview and the persistence path use other `cv2` APIs.
 
 Tracking is an operator aid, not measurement: `detection_results` rows come from inference
 only. When a track and a detection disagree, the detection is the answer.

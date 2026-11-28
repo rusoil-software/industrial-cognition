@@ -289,16 +289,56 @@ def _build_tracker():
     """The box tracker, or ``None`` when disabled or unavailable.
 
     Tracking is a console aid: it keeps boxes on moving objects between inferences.
-    It is deliberately non-fatal - a build without opencv-contrib, or a bad
-    ``TRACKER_TYPE``, yields ``None`` and the overlay falls back to inference boxes.
+    It is deliberately non-fatal - a bad ``TRACKER_TYPE`` or an unexpected failure
+    yields ``None`` and the overlay falls back to inference boxes.
+
+    The remaining knobs are read here rather than inside the tracker so that the whole
+    behaviour is configurable without a rebuild, and so ``/status`` can report what was
+    asked for:
+
+    * ``TRACK_IOU_THRESHOLD`` (0.3) - stage-1 overlap needed to refresh a track;
+    * ``TRACK_LOW_IOU_THRESHOLD`` (0.5) - stage-2 overlap for a weak detection;
+    * ``TRACK_HIGH_THRESHOLD`` / ``TRACK_LOW_THRESHOLD`` - the two score bands
+      ByteTrack associates in. Both default to the *detector's* scale rather than to
+      the paper's 0.5/0.1: zero-shot OWLv2 scores on a dim industrial frame live around
+      0.2-0.5 (doc/vision-pipeline.md §5), so an absolute 0.5 birth threshold means no
+      track is ever born and the overlay silently shows nothing. They follow
+      ``VISION_SCORE_THRESHOLD`` (0.25) and 40 % of it unless overridden.
+    * ``TRACK_MAX_MISSING_FRAMES`` (5) and ``TRACK_MAX_MISSING_SECONDS`` (3.0) - the
+      two expiry budgets; whichever expires first wins;
+    * ``TRACK_MAX_TRACKS`` (16) - the cap on simultaneous boxes.
     """
     if os.getenv("TRACKING_ENABLED", "1").strip().lower() in ("0", "false", "no"):
         logger.info("box tracking disabled by TRACKING_ENABLED=0")
         return None
+
+    def number(name: str, fallback: float) -> float:
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            return fallback
+        try:
+            return float(raw)
+        except ValueError:
+            logger.warning("%s=%r is not a number; using %s", name, raw, fallback)
+            return fallback
+
+    # A detection only reaches the tracker if it already passed the detector threshold,
+    # so that threshold is the natural "confident detection" line for stage 1.
+    birth_threshold = number("VISION_SCORE_THRESHOLD", 0.25)
+
     try:
         from src.vision.tracking import TrackPool
 
-        pool = TrackPool(os.getenv("TRACKER_TYPE") or None)
+        pool = TrackPool(
+            os.getenv("TRACKER_TYPE") or None,
+            iou_threshold=number("TRACK_IOU_THRESHOLD", 0.3),
+            low_iou_threshold=number("TRACK_LOW_IOU_THRESHOLD", 0.5),
+            high_threshold=number("TRACK_HIGH_THRESHOLD", birth_threshold),
+            low_threshold=number("TRACK_LOW_THRESHOLD", birth_threshold * 0.4),
+            max_missing_frames=int(number("TRACK_MAX_MISSING_FRAMES", 5)),
+            max_missing_seconds=number("TRACK_MAX_MISSING_SECONDS", 3.0),
+            max_tracks=int(number("TRACK_MAX_TRACKS", 16)),
+        )
     except Exception:  # noqa: BLE001 - the overlay must never block capture
         logger.exception("box tracking is unavailable; continuing without it")
         return None

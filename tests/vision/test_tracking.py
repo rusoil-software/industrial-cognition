@@ -13,15 +13,20 @@
 # limitations under the License.
 #
 # author : Konstantin Ustiuzhanin
-# date   : 2026-Oct-20
+# date   : 2026-Nov-28
 # ==============================================================================
-"""The tracker pool: identity across re-seeds, expiry, and payload geometry.
+"""The ByteTrack pool: identity from detections only, and expiry that actually fires.
 
-The pool is exercised with a fake tracker on purpose. A real CSRT/KCF tracker is a
-statistical object: it may or may not follow a synthetic square, so asserting its
-output would test OpenCV, not this module. The fake tracker returns a known box,
-which lets the tests pin the behaviour this module owns - matching, identity, expiry,
-normalisation - and one optional test exercises the real backend end to end.
+The regression this file exists for is the operator report that produced it: a box
+that stayed on a static dev image forever. The old pool was an OpenCV tracker whose
+successful ``update()`` reset the miss counter, so on a still frame nothing could ever
+expire. ``test_a_track_expires_without_fresh_detections`` pins the opposite behaviour:
+frames alone are never evidence, so a seeded box has to die.
+
+Everything else here covers the contract the runner and the console depend on:
+identity survives a re-seed, payload geometry is normalised against the frame that is
+actually being tracked, a weak detection may keep a track alive but may not create
+one, and two boxes on one object collapse to the older id.
 """
 
 from __future__ import annotations
@@ -33,383 +38,346 @@ from src.vision.detections import Detection
 from src.vision.tracking import (
     DEFAULT_TRACKER_TYPE,
     TRACKER_TYPE_ENV,
+    ByteTrackPool,
     TrackPool,
-    available_trackers,
     resolve_tracker,
 )
 
 FRAME_HEIGHT, FRAME_WIDTH = 480, 640
 
 
-def frame() -> np.ndarray:
-    return np.zeros((FRAME_HEIGHT, FRAME_WIDTH, 3), dtype=np.uint8)
+def frame(height: int = FRAME_HEIGHT, width: int = FRAME_WIDTH) -> np.ndarray:
+    return np.zeros((height, width, 3), dtype=np.uint8)
 
 
-class FakeTracker:
-    """A tracker that reports the box it was initialised with, moved by ``offset``."""
-
-    def __init__(self, offset=(4, 2), ok=True) -> None:
-        self.offset = offset
-        self.ok = ok
-        self.box = (0, 0, 10, 10)
-        self.inits = 0
-        self.updates = 0
-        self.frames = []
-
-    def init(self, image, box):
-        self.inits += 1
-        self.box = tuple(box)
-        return True
-
-    def update(self, image):
-        self.updates += 1
-        if not self.ok:
-            return False, (0, 0, 0, 0)
-        x, y, width, height = self.box
-        self.box = (x + self.offset[0], y + self.offset[1], width, height)
-        return True, self.box
-
-
-def pool_with(trackers=None, **kwargs) -> TrackPool:
-    created = list(trackers or [])
-    factory = lambda: created.pop(0) if created else FakeTracker()  # noqa: E731
-    return TrackPool("kcf", factory=factory, **kwargs)
-
-
-def detection(label="person", *, x=0.1, y=0.2, w=0.25, h=0.4, confidence=0.8):
+def detection(
+    *,
+    label: str = "metal_sheet",
+    confidence: float = 0.9,
+    x_norm: float = 0.40,
+    y_norm: float = 0.40,
+    width_norm: float = 0.10,
+    height_norm: float = 0.10,
+) -> Detection:
     return Detection(
         object_type=label,
-        x_norm=x,
-        y_norm=y,
-        width_norm=w,
-        height_norm=h,
+        x_norm=x_norm,
+        y_norm=y_norm,
+        width_norm=width_norm,
+        height_norm=height_norm,
         confidence=confidence,
     )
 
 
-def test_tracker_selection_falls_back_when_the_requested_one_is_missing(monkeypatch):
-    from src.vision import tracking
+class Clock:
+    """A monotonic clock the test advances by hand; nothing here sleeps."""
 
-    monkeypatch.setattr(tracking, "available_trackers", lambda: ("mil",))
-    monkeypatch.setattr(
-        tracking, "_constructor", lambda name: (lambda: "mil-tracker") if name == "mil" else None
-    )
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = float(start)
 
-    factory, name, reason = resolve_tracker("csrt")
+    def __call__(self) -> float:
+        return self.now
 
-    assert name == "mil"
-    assert factory() == "mil-tracker"
-    assert "csrt" in reason and "not available" in reason
+    def advance(self, seconds: float) -> None:
+        self.now += float(seconds)
 
 
-def test_tracker_selection_explains_a_build_without_trackers(monkeypatch):
-    from src.vision import tracking
+def pool(clock: Clock | None = None, **kwargs) -> ByteTrackPool:
+    return ByteTrackPool(clock=clock or Clock(), **kwargs)
 
-    monkeypatch.setattr(tracking, "available_trackers", lambda: ())
 
-    factory, name, reason = resolve_tracker(DEFAULT_TRACKER_TYPE)
+# -- configuration --------------------------------------------------------- #
 
-    assert factory is None and name is None
-    assert "opencv-contrib-python-headless" in reason
 
-
-def test_tracker_selection_accepts_the_default_and_named_trackers():
-    available = available_trackers()
-
-    if not available:  # pragma: no cover - depends on the installed OpenCV
-        pytest.skip("this OpenCV build has no trackers")
-
-    requested = available[0]
-    factory, name, reason = resolve_tracker(requested)
-
-    assert name == requested
-    assert factory is not None
-    assert reason == ""
-
-
-def test_a_pool_without_a_tracker_is_a_no_op(monkeypatch):
-    from src.vision import tracking
-
-    monkeypatch.setattr(tracking, "available_trackers", lambda: ())
-    pool = TrackPool()
-
-    pool.seed(frame(), [detection()])
-    assert pool.update(frame()) == []
-    assert pool.enabled is False
-    assert pool.snapshot()["tracks"] == 0
-    assert "opencv-contrib-python-headless" in pool.snapshot()["reason"]
-
-
-def test_seeding_starts_one_tracker_per_detection():
-    pool = pool_with()
-
-    pool.seed(frame(), [detection(), detection("robot", x=0.6, y=0.1)])
-
-    assert len(pool._tracks) == 2
-    assert [track.label for track in pool._tracks] == ["person", "robot"]
-    assert pool._tracks[0].tracker.inits == 1
-    assert pool.snapshot()["seeded"] == 1
-
-
-def test_a_seed_boxes_are_normalised_for_the_console():
-    pool = pool_with()
-    pool.seed(frame(), [detection(x=0.1, y=0.2, w=0.25, h=0.4, confidence=0.81234)])
-
-    tracks = pool.update(frame())
-
-    assert len(tracks) == 1
-    track = tracks[0]
-    x, y, width, height = pool._tracks[0].box
-    assert track["track_id"] == 1
-    assert track["object_type"] == "person"
-    assert track["x_norm"] == pytest.approx(x / FRAME_WIDTH)
-    assert track["y_norm"] == pytest.approx(y / FRAME_HEIGHT)
-    assert track["width_norm"] == pytest.approx(width / FRAME_WIDTH)
-    assert track["height_norm"] == pytest.approx(height / FRAME_HEIGHT)
-    assert track["confidence"] == pytest.approx(0.8123)
-    assert track["stale"] is False
-
-
-def test_updating_moves_the_box_with_the_tracker():
-    tracker = FakeTracker(offset=(10, 5))
-    pool = pool_with([tracker])
-    pool.seed(frame(), [detection(x=0.1, y=0.1, w=0.2, h=0.2)])
-    start = pool._tracks[0].box
-
-    first = pool.update(frame())[0]
-    second = pool.update(frame())[0]
-
-    assert tracker.updates == 2
-    assert (first["x_norm"], first["y_norm"]) == pytest.approx(
-        ((start[0] + 10) / FRAME_WIDTH, (start[1] + 5) / FRAME_HEIGHT)
-    )
-    assert second["x_norm"] > first["x_norm"]
-    assert pool.snapshot()["updated"] == 2
-
-
-def test_reseeding_the_same_object_keeps_its_identity_and_tracker():
-    pool = pool_with()
-    pool.seed(frame(), [detection()])
-    original = pool._tracks[0]
-    tracker = original.tracker
-
-    pool.seed(frame(), [detection(confidence=0.95)])
-
-    assert len(pool._tracks) == 1
-    assert pool._tracks[0] is original
-    assert pool._tracks[0].tracker is tracker
-    assert pool._tracks[0].confidence == pytest.approx(0.95)
-    assert tracker.inits == 1  # not re-initialised
-
-
-def test_a_distant_detection_starts_a_new_track():
-    pool = pool_with()
-    pool.seed(frame(), [detection(x=0.05, y=0.05, w=0.1, h=0.1)])
-
-    pool.seed(frame(), [detection(x=0.7, y=0.7, w=0.1, h=0.1)])
-
-    assert len(pool._tracks) == 2
-    assert sorted(track.track_id for track in pool._tracks) == [1, 2]
-
-
-def test_a_label_change_does_not_reuse_a_track():
-    pool = pool_with()
-    pool.seed(frame(), [detection("person")])
-
-    pool.seed(frame(), [detection("robot")])
-
-    assert sorted(track.label for track in pool._tracks) == ["person", "robot"]
-
-
-def test_a_track_survives_a_brief_miss_and_dies_after_max_missing():
-    pool = pool_with(max_missing=2)
-    pool.seed(frame(), [detection()])
-
-    for _ in range(2):
-        pool.seed(frame(), [])
-        assert len(pool._tracks) == 1, "the box should not blink off the screen"
-
-    pool.seed(frame(), [])
-    assert pool._tracks == []
-    assert pool.snapshot()["lost"] == 1
-
-
-def test_a_failing_tracker_is_reported_stale_then_dropped():
-    pool = pool_with([FakeTracker(ok=False)], max_missing=2)
-    pool.seed(frame(), [detection()])
-
-    assert pool.update(frame())[0]["stale"] is True
-    assert pool.update(frame())[0]["stale"] is True
-    assert pool.update(frame()) == []
-    assert pool.snapshot()["lost"] == 1
-
-
-def test_a_new_seed_revives_a_stale_track():
-    pool = pool_with([FakeTracker(ok=False)], max_missing=5)
-    pool.seed(frame(), [detection()])
-    pool.update(frame())
-    assert pool._tracks[0].missed == 1
-
-    pool.seed(frame(), [detection()])
-
-    assert pool._tracks[0].missed == 0
-
-
-def test_tiny_detections_are_not_tracked():
-    pool = pool_with(min_box_pixels=16)
-
-    pool.seed(frame(), [detection(w=0.001, h=0.001)])
-
-    assert pool._tracks == []
-
-
-def test_the_track_count_is_capped_by_confidence():
-    pool = pool_with(max_tracks=2)
-    detections = [
-        detection("a", x=0.05, y=0.05, w=0.1, h=0.1, confidence=0.5),
-        detection("b", x=0.30, y=0.05, w=0.1, h=0.1, confidence=0.9),
-        detection("c", x=0.55, y=0.05, w=0.1, h=0.1, confidence=0.7),
-    ]
-
-    pool.seed(frame(), detections)
-
-    assert len(pool._tracks) == 2
-    assert sorted(track.label for track in pool._tracks) == ["b", "c"]
-
-
-def test_a_jpeg_payload_and_a_captured_frame_object_are_accepted():
-    import cv2
-
-    ok, buffer = cv2.imencode(".jpg", frame())
-    assert ok
-    pool = pool_with()
-
-    pool.seed(buffer.tobytes(), [detection()])
-    assert len(pool._tracks) == 1
-
-    class _Frame:
-        jpeg = buffer.tobytes()
-
-    pool.reset()
-    pool.seed(_Frame(), [detection()])
-    assert len(pool._tracks) == 1
-
-
-def test_reset_forgets_every_track_and_restarts_ids():
-    pool = pool_with()
-    pool.seed(frame(), [detection(), detection("robot", x=0.6)])
-    assert len(pool._tracks) == 2
-
-    pool.reset()
-
-    assert pool._tracks == []
-    pool.seed(frame(), [detection()])
-    assert pool._tracks[0].track_id == 1
-
-
-def test_an_unknown_tracker_name_is_reported_not_fatal():
-    pool = TrackPool("nonsense", factory=None)
-
-    snapshot = pool.snapshot()
-
-    assert snapshot["requested"] == "nonsense"
-    # The pool either fell back to an available tracker or explains why it cannot.
-    assert snapshot["enabled"] is (snapshot["tracker"] is not None)
-    if snapshot["enabled"]:
-        assert "nonsense" in snapshot["reason"]
-    else:
-        assert "opencv-contrib" in snapshot["reason"]
-
-
-def test_the_environment_variable_name_is_stable():
+def test_the_environment_variable_is_the_documented_one():
     assert TRACKER_TYPE_ENV == "TRACKER_TYPE"
 
 
-def test_an_object_that_moved_further_than_its_width_keeps_one_track():
-    # The report: an object that moved faster than inference could follow appeared twice
-    # once it stood still - the old box expiring next to a fresh one. The fresh detection
-    # no longer overlaps the previous box, but its centre is inside the distance gate.
-    pool = pool_with()
-    pool.seed(frame(), [detection(x=0.10, y=0.20, w=0.10, h=0.10)])
-    first = pool._tracks[0]
-
-    pool.seed(frame(), [detection(x=0.34, y=0.20, w=0.10, h=0.10)])
-
-    assert len(pool._tracks) == 1
-    assert pool._tracks[0] is first
-    assert pool._tracks[0].tracker.inits == 1
+def test_bytetrack_is_the_default_and_the_only_tracker():
+    assert DEFAULT_TRACKER_TYPE == "bytetrack"
+    name, tracker_type, reason = resolve_tracker(None)
+    assert (name, tracker_type, reason) == ("bytetrack", "bytetrack", "")
+    assert resolve_tracker("ByteTrack")[0] == "bytetrack"
 
 
-def test_the_distance_gate_can_be_switched_off():
-    pool = pool_with(match_distance=0.0)
-    pool.seed(frame(), [detection(x=0.10, y=0.20, w=0.10, h=0.10)])
+def test_asking_for_an_opencv_tracker_explains_that_it_was_removed():
+    name, tracker_type, reason = resolve_tracker("kcf")
+    assert name == "bytetrack"
+    assert tracker_type == "bytetrack"
+    assert "removed" in reason
+    assert "unbounded" in reason
 
-    pool.seed(frame(), [detection(x=0.34, y=0.20, w=0.10, h=0.10)])
 
-    assert len(pool._tracks) == 2
+def test_an_unknown_tracker_name_falls_back_and_says_so():
+    name, _tracker_type, reason = resolve_tracker("dlib")
+    assert name == "bytetrack"
+    assert "unknown tracker" in reason
+    assert "bytetrack" in reason
 
 
-def test_two_tracks_that_end_up_on_one_object_are_collapsed():
-    # Distance matching stops new duplicates; this is the clean-up for a pair that
-    # already exists (two seeds, or two trackers converging on the same object).
-    pool = pool_with()
-    pool.seed(
-        frame(),
-        [
-            detection(x=0.10, y=0.20, w=0.10, h=0.10, confidence=0.9),
-            detection(x=0.70, y=0.70, w=0.10, h=0.10, confidence=0.8),
-        ],
-    )
-    older, younger = sorted(pool._tracks, key=lambda track: track.track_id)
-    # Both the reported box and the tracker's own box, because the fake tracker reports
-    # what it was initialised with, moved by its offset.
-    for track, box in ((older, (100.0, 100.0, 80.0, 60.0)), (younger, (106.0, 103.0, 80.0, 60.0))):
-        track.box = box
-        track.tracker.box = box
+def test_the_pool_records_what_it_was_asked_for():
+    instance = TrackPool("csrt", clock=Clock())
+    snapshot = instance.snapshot()
+    assert snapshot["requested"] == "csrt"
+    assert snapshot["tracker"] == "bytetrack"
+    assert snapshot["reason"]
+    assert snapshot["enabled"] is True
 
-    tracks = pool.update(frame())
+
+# -- birth and payload ----------------------------------------------------- #
+
+
+def test_a_detection_births_a_track_with_normalised_geometry():
+    instance = pool()
+    instance.seed(frame(), [detection(x_norm=0.25, y_norm=0.50, width_norm=0.10, height_norm=0.20)])
+
+    tracks = instance.update(frame())
+    assert len(tracks) == 1
+    track = tracks[0]
+    assert track["track_id"] == 1
+    assert track["object_type"] == "metal_sheet"
+    assert track["confidence"] == pytest.approx(0.9, abs=1e-3)
+    assert track["x_norm"] == pytest.approx(0.25, abs=0.01)
+    assert track["y_norm"] == pytest.approx(0.50, abs=0.01)
+    assert track["width_norm"] == pytest.approx(0.10, abs=0.01)
+    assert track["height_norm"] == pytest.approx(0.20, abs=0.01)
+    assert track["stale"] is False
+    assert track["since_detection"] == pytest.approx(0.0, abs=0.05)
+
+
+def test_payload_geometry_uses_the_frame_being_tracked_not_the_first_update():
+    """A seed before any update must clamp against its own frame.
+
+    The dev capture is 1280x1024 while the pool's historical default was 1920x1080;
+    a box in the bottom-right quarter would be clamped away and drawn in the wrong
+    place on every frame afterwards.
+    """
+    instance = pool()
+    small = frame(height=1024, width=1280)
+    instance.seed(small, [detection(x_norm=0.75, y_norm=0.75)])
+    tracks = instance.update(small)
+    assert tracks[0]["x_norm"] == pytest.approx(0.75, abs=0.01)
+    assert tracks[0]["y_norm"] == pytest.approx(0.75, abs=0.01)
+
+
+def test_a_detection_below_the_low_threshold_is_ignored():
+    instance = pool(low_threshold=0.1)
+    instance.seed(frame(), [detection(confidence=0.05)])
+    assert instance.snapshot()["tracks"] == 0
+    assert instance.update(frame()) == []
+
+
+def test_a_tiny_detection_is_ignored():
+    instance = pool(min_box_pixels=8)
+    instance.seed(frame(), [detection(width_norm=0.001, height_norm=0.001)])
+    assert instance.snapshot()["tracks"] == 0
+
+
+def test_a_missing_label_or_geometry_does_not_raise():
+    instance = pool()
+    instance.seed(frame(), [object(), None])
+    assert instance.snapshot()["tracks"] == 0
+
+
+def test_the_track_count_is_capped():
+    instance = pool(max_tracks=2)
+    boxes = [
+        detection(x_norm=0.05, y_norm=0.05),
+        detection(x_norm=0.45, y_norm=0.45),
+        detection(x_norm=0.85, y_norm=0.85),
+    ]
+    instance.seed(frame(), boxes)
+    assert instance.snapshot()["tracks"] == 2
+
+
+# -- the reported bug ------------------------------------------------------ #
+
+
+def test_a_track_expires_without_fresh_detections():
+    """Frames are not evidence: a seeded box must die once detections stop.
+
+    This is the operator-reported defect. With the OpenCV pool, ``update()`` reset
+    the miss counter on a still frame, so the box never expired.
+    """
+    clock = Clock()
+    instance = pool(clock=clock, max_missing_frames=3)
+    instance.seed(frame(), [detection()])
+    assert len(instance.update(frame())) == 1
+
+    # A miss is a *detection round* that found nothing, not a captured frame: frames
+    # arrive many times per inference, so counting them would expire a box before the
+    # model had a chance to see the object again. "max_missing_frames=3" therefore
+    # means three empty rounds are tolerated and the fourth is fatal.
+    for _ in range(4):
+        clock.advance(0.1)
+        instance.seed(frame(), [])
+        tracks = instance.update(frame())
+
+    assert tracks == []
+    snapshot = instance.snapshot()
+    assert snapshot["lost"] == 1
+    assert snapshot["tracks"] == 0
+
+
+def test_a_track_also_expires_by_wall_clock():
+    """Five frames at 12 s each is a minute; the seconds budget closes that gap."""
+    clock = Clock()
+    instance = pool(clock=clock, max_missing_frames=100, max_missing_seconds=3.0)
+    instance.seed(frame(), [detection()])
+    clock.advance(4.0)
+    assert instance.update(frame()) == []
+
+
+def test_the_miss_budget_is_reported_in_the_snapshot():
+    snapshot = pool(max_missing_frames=4, max_missing_seconds=2.5).snapshot()
+    assert snapshot["max_missing_frames"] == 4
+    assert snapshot["max_missing_seconds"] == pytest.approx(2.5)
+
+
+# -- identity -------------------------------------------------------------- #
+
+
+def test_a_new_detection_on_the_same_object_keeps_the_track_id():
+    instance = pool()
+    instance.seed(frame(), [detection()])
+    first = instance.update(frame())[0]["track_id"]
+
+    instance.seed(frame(), [detection(x_norm=0.41, y_norm=0.41, confidence=0.8)])
+    second = instance.update(frame())
+
+    assert len(second) == 1
+    assert second[0]["track_id"] == first
+    assert second[0]["stale"] is False
+    assert instance.snapshot()["tracks"] == 1
+
+
+def test_a_weak_detection_keeps_a_track_alive_without_creating_a_new_one():
+    """Stage 2 of ByteTrack: a low score is evidence of continuation, not of identity."""
+    clock = Clock()
+    instance = pool(clock=clock, high_threshold=0.5, low_threshold=0.1, max_missing_frames=2)
+    instance.seed(frame(), [detection(confidence=0.9)])
+    track_id = instance.update(frame())[0]["track_id"]
+
+    for _ in range(4):
+        clock.advance(0.1)
+        instance.seed(frame(), [detection(confidence=0.2)])
+        tracks = instance.update(frame())
+
+    assert [track["track_id"] for track in tracks] == [track_id]
+    assert instance.snapshot()["born"] == 1
+
+
+def test_a_weak_detection_alone_never_births_a_track():
+    instance = pool(high_threshold=0.5, low_threshold=0.1)
+    instance.seed(frame(), [detection(confidence=0.3)])
+    assert instance.snapshot()["tracks"] == 0
+
+
+def test_a_different_label_does_not_refresh_a_track():
+    clock = Clock()
+    instance = pool(clock=clock, max_missing_frames=5)
+    instance.seed(frame(), [detection(label="metal_sheet")])
+    sheet_id = instance.update(frame())[0]["track_id"]
+
+    instance.seed(frame(), [detection(label="person")])
+    clock.advance(0.1)
+    tracks = {track["track_id"]: track for track in instance.update(frame())}
+
+    # A person standing on the sheet is not the sheet: the original track keeps its
+    # identity and label and is not refreshed, so it starts ageing out again.
+    assert tracks[sheet_id]["object_type"] == "metal_sheet"
+    assert tracks[sheet_id]["stale"] is True
+    assert any(track["object_type"] == "person" for track in tracks.values())
+
+
+def test_a_detection_far_away_births_a_second_track():
+    instance = pool()
+    instance.seed(frame(), [detection(x_norm=0.05, y_norm=0.05)])
+    instance.seed(frame(), [detection(x_norm=0.80, y_norm=0.80)])
+    assert instance.snapshot()["tracks"] == 2
+
+
+def test_two_boxes_on_one_object_collapse_to_the_older_id():
+    """The safety net for a track whose prediction drifted off its object.
+
+    Association normally prevents this: a detection that overlaps a track refreshes
+    it instead of birthing a new one. When a prediction drifts far enough to miss
+    stage 1, a second track is born on the same object, and two boxes on one sheet are
+    worse than a missing box - the operator cannot tell which to trust.
+    """
+    instance = pool()
+    older = instance._birth(("metal_sheet", 0.9, (100, 100, 60, 60)), 1000.0)
+    newer = instance._birth(("metal_sheet", 0.8, (104, 102, 58, 58)), 1000.0)
+    other = instance._birth(("person", 0.7, (104, 102, 58, 58)), 1000.0)
+
+    kept = instance._collapse_duplicates([older, newer, other])
+
+    assert [track.track_id for track in kept] == [older.track_id, other.track_id]
+    assert instance.snapshot()["merged"] == 1
+
+
+# -- frames ---------------------------------------------------------------- #
+
+
+def test_a_jpeg_frame_is_decoded_and_advanced():
+    cv2 = pytest.importorskip("cv2")
+    ok, encoded = cv2.imencode(".jpg", frame())
+    assert ok
+
+    instance = pool()
+    instance.seed(frame(), [detection()])
+    tracks = instance.update(encoded.tobytes())
 
     assert len(tracks) == 1
-    assert tracks[0]["track_id"] == older.track_id
-    assert pool.snapshot()["merged"] == 1
-    assert [track.track_id for track in pool._tracks] == [older.track_id]
+    assert tracks[0]["x_norm"] == pytest.approx(0.40, abs=0.01)
 
 
-def test_different_labels_on_one_box_are_left_alone():
-    pool = pool_with()
-    pool.seed(
-        frame(),
-        [
-            detection("person", x=0.10, y=0.20, w=0.10, h=0.10),
-            detection("robot", x=0.10, y=0.20, w=0.10, h=0.10),
-        ],
-    )
+def test_a_frame_object_with_a_jpeg_attribute_is_accepted():
+    from types import SimpleNamespace
 
-    tracks = pool.update(frame())
+    cv2 = pytest.importorskip("cv2")
+    ok, encoded = cv2.imencode(".jpg", frame())
+    assert ok
 
-    assert len(tracks) == 2
-    assert {track["object_type"] for track in tracks} == {"person", "robot"}
-    assert pool.snapshot()["merged"] == 0
+    instance = pool()
+    instance.seed(SimpleNamespace(jpeg=encoded.tobytes()), [detection()])
+    assert instance.snapshot()["tracks"] == 1
 
 
+def test_an_unreadable_frame_is_not_fatal():
+    instance = pool()
+    instance.seed(frame(), [detection()])
+    assert instance.update(b"not a jpeg") == []
+    assert instance.snapshot()["tracks"] == 1
 
-@pytest.mark.skipif("csrt" not in available_trackers(), reason="needs opencv-contrib trackers")
-def test_a_real_tracker_follows_a_moving_square():
-    """A last, honest check that the wiring works with OpenCV's own tracker."""
-    import cv2
 
-    image = np.zeros((FRAME_HEIGHT, FRAME_WIDTH, 3), dtype=np.uint8)
-    pool = TrackPool("csrt", max_missing=10)
-    box = (100, 100, 120, 80)
-    cv2.rectangle(image, (box[0], box[1]), (box[0] + box[2], box[1] + box[3]), (255, 255, 255), -1)
-    pool.seed(image, [detection(x=box[0] / FRAME_WIDTH, y=box[1] / FRAME_HEIGHT,
-                              w=box[2] / FRAME_WIDTH, h=box[3] / FRAME_HEIGHT)])
+# -- lifecycle ------------------------------------------------------------- #
 
-    moved = np.zeros_like(image)
-    cv2.rectangle(moved, (130, 110), (250, 190), (255, 255, 255), -1)
-    tracks = pool.update(moved)
 
-    assert len(tracks) == 1
-    assert tracks[0]["stale"] is False
-    # The box should have moved toward the square, not stayed on its seed position.
-    assert tracks[0]["x_norm"] > box[0] / FRAME_WIDTH
+def test_update_without_seeding_reports_nothing():
+    instance = pool()
+    assert instance.update(frame()) == []
+
+
+def test_reset_forgets_every_track():
+    instance = pool()
+    instance.seed(frame(), [detection()])
+    instance.reset()
+    assert instance.snapshot()["tracks"] == 0
+    assert instance.update(frame()) == []
+
+
+def test_the_snapshot_counts_both_calls():
+    instance = pool()
+    instance.seed(frame(), [detection()])
+    instance.update(frame())
+    snapshot = instance.snapshot()
+    assert snapshot["seeded"] == 1
+    assert snapshot["updated"] == 1
+    assert snapshot["born"] == 1
+    assert snapshot["high_threshold"] == pytest.approx(0.5)
+    assert snapshot["low_threshold"] == pytest.approx(0.1)
+
+
+def test_track_pool_is_the_bytetrack_pool():
+    assert TrackPool is ByteTrackPool

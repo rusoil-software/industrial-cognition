@@ -40,7 +40,13 @@ data:
   # ------------------------------------------------------------ vision / OWLv2
   # Consumed by src/owl/inference/config.py (pydantic BaseSettings).
   OWL2_MODEL_PATH: "/app/models/owl2_model.onnx"
-  OWL2_EXECUTION_PROVIDER: "CPUExecutionProvider"
+  # An ordered chain, not a single provider: TensorRT compiles what it can, CUDA runs
+  # the rest, and the CPU finishes the handful of nodes neither accelerated provider
+  # accepts. Rungs that are unavailable on a given node are dropped with a warning and
+  # the next one serves, so the same manifest deploys to a GPU host and to a laptop.
+  # The providers actually instantiated are reported in /status and in the worker log.
+  # See doc/tracking-and-backends.md §3.1.
+  OWL2_EXECUTION_PROVIDER: "tensorrt,cuda,cpu"
   OWL2_MAX_BATCH_SIZE: "32"
   MODEL_PATH: "/app/models/owl2_model.onnx"
   MIN_CONFIDENCE_THRESHOLD: "0.75"
@@ -51,8 +57,18 @@ data:
   # detected. See doc/vision-pipeline.md §6.
   OWL2_TEXT_IDS_PATH: "/app/models/text_queries.json"
   # --- vision pipeline (doc/vision-pipeline.md §8) --------------------------
-  # `owl2` in production; `synthetic` fabricates detections and is for load tests.
-  VISION_BACKEND: "owl2"
+  # `owl2` runs the exported ONNX graph (the shipped default, no torch needed).
+  # `owl2-torch` runs the transformers model on the device ladder below - the only
+  # rung that can use TensorRT - and needs an image built with
+  # `--build-arg VISION_TORCH=1` (requirements/vision-torch.txt, ~2.5 GB).
+  # `auto` picks `owl2-torch` when torch imports and `owl2` otherwise, so one
+  # manifest works on a GPU box and on CI. `synthetic` fabricates detections and is
+  # for load tests only. See doc/tracking-and-backends.md §3.
+  VISION_BACKEND: "auto"
+  # `auto` = TensorRT (if torch-tensorrt is installed), else eager CUDA, else CPU.
+  # Pin it to `cuda` or `cpu` when a deployment must not silently change rung.
+  VISION_DEVICE: "auto"
+  VISION_MODEL_ID: "google/owlv2-base-patch16-ensemble"
   # OWLv2 zero-shot sigmoid scores are typically 0.1-0.4, so the legacy 0.75 above
   # would report nothing found.
   VISION_SCORE_THRESHOLD: "0.25"
@@ -132,10 +148,26 @@ data:
   # Box trackers keep boxes on moving objects between the (slow) inferences. Tracking is
   # an operator aid: turning it off costs nothing in detection quality.
   TRACKING_ENABLED: "1"
-  # kcf by default: csrt is more accurate per update but several times more expensive,
-  # and this runs next to inference. Fallback order is kcf -> csrt -> mil.
-  TRACKER_TYPE: "kcf"
+  # A single ByteTrack implementation (doc/tracking-and-backends.md §2). The OpenCV
+  # KCF/CSRT/MIL trackers were removed: they report success on a still frame, so a box
+  # seeded once never expired and the overlay showed a frozen rectangle forever.
+  TRACKER_TYPE: "bytetrack"
   TRACK_FPS: "10"
+  # The two association passes. Stage 1 refreshes a track from a confident detection,
+  # stage 2 from a weak one (a detection below the high band but above the low band may
+  # keep a track alive, never create one). Both score bands default to the *detector's*
+  # scale - VISION_SCORE_THRESHOLD and 40 % of it - because OWLv2 zero-shot scores on a
+  # dim frame live around 0.2-0.5, and a fixed 0.5 birth threshold means no track is
+  # ever created. Uncomment to pin them anyway.
+  # TRACK_HIGH_THRESHOLD: "0.25"
+  # TRACK_LOW_THRESHOLD: "0.10"
+  TRACK_IOU_THRESHOLD: "0.3"
+  TRACK_LOW_IOU_THRESHOLD: "0.5"
+  # The expiry budget, in detection rounds (TRACK_FPS) and in wall-clock seconds -
+  # whichever is reached first. Without a budget a track survives an empty scene.
+  TRACK_MAX_MISSING_FRAMES: "5"
+  TRACK_MAX_MISSING_SECONDS: "3.0"
+  TRACK_MAX_TRACKS: "16"
   # Offer at most one frame every N seconds to the workers; 0 offers every captured
   # frame. Set it near the inference time (doc/vision-pipeline.md) so a fast preview does
   # not fill the in-flight window with frames that are certain to be dropped. Frames kept

@@ -233,9 +233,19 @@ def test_real_backend_requires_the_model_file(scratch) -> None:
         backend.warmup()
 
 
-def test_real_backend_rejects_an_unavailable_provider(scratch) -> None:
-    """A GPU provider requested on a CPU-only runtime must fail loudly."""
+def test_real_backend_degrades_when_a_gpu_provider_is_unavailable(scratch, caplog) -> None:
+    """A GPU provider requested on a CPU-only runtime must downgrade, not crash.
+
+    This used to raise, on the reasoning that a silent CPU fallback hides a
+    misconfiguration. It does hide one - but it also means a cluster that lost its GPU
+    stops serving frames, which is worse. The chain now drops the missing rung, logs
+    it, and `/status` reports the providers the session actually instantiated.
+    """
+    import logging
+
     import onnxruntime as ort
+
+    from src.vision.backend import CPU_PROVIDER
 
     if "CUDAExecutionProvider" in ort.get_available_providers():
         pytest.skip("CUDA is available on this machine")
@@ -243,8 +253,12 @@ def test_real_backend_rejects_an_unavailable_provider(scratch) -> None:
     model = scratch / "dummy.onnx"
     model.write_bytes(b"0")
     backend = Owl2OnnxBackend(model, execution_provider="CUDAExecutionProvider")
-    with pytest.raises(RuntimeError, match="not available"):
-        backend.warmup()
+
+    caplog.set_level(logging.WARNING, logger="src.vision.backend")
+    chosen = backend._provider_choice()
+
+    assert chosen == [CPU_PROVIDER]
+    assert "asked for" in caplog.text
 
 
 def test_build_backend_loads_the_text_query_from_the_configured_path(monkeypatch, scratch) -> None:

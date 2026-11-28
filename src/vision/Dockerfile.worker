@@ -49,8 +49,58 @@ COPY requirements/vision.txt requirements/vision.txt
 COPY requirements/api.txt requirements/api.txt
 
 # Worker stack first, then the deployment-side stack the worker imports through.
+# This layer is deliberately untouched by the torch switch below: it is the expensive
+# one, and toggling VISION_TORCH must not invalidate it - so the extra COPY lives after
+# it, not before.
 RUN pip install --no-cache-dir -r requirements/vision.txt \
  && pip install --no-cache-dir -r requirements/api.txt
+
+COPY requirements/vision-torch.txt requirements/vision-torch.txt
+
+# VISION_TORCH=1 additionally installs requirements/vision-torch.txt (torch,
+# torchvision, ~2.5 GB), which is what lets VISION_BACKEND=owl2-torch run on the
+# TensorRT and CUDA rungs. Off by default because the worker serves the exported ONNX
+# graph without it and CI builds this image on every run. As its own layer, the default
+# (0) costs nothing and leaves the pip layer above cached.
+# See doc/tracking-and-backends.md §3.
+ARG VISION_TORCH=0
+RUN if [ "$VISION_TORCH" = "1" ]; then \
+        pip install --no-cache-dir -r requirements/vision-torch.txt; \
+    fi
+
+COPY requirements/vision-gpu.txt requirements/vision-gpu.txt
+
+# VISION_GPU=1 installs the CUDA/cuDNN runtime libraries that `onnxruntime-gpu` needs
+# but `python:3.11-slim` does not ship. The wheels land under
+# site-packages/nvidia/*/lib, which is why LD_LIBRARY_PATH is extended below rather
+# than baking in a CUDA base image: the layer stays a few hundred MB instead of a
+# multi-gigabyte NVIDIA image, and the same Dockerfile still builds a CPU image.
+#
+# This is what turns the `owl2` rung from CPU into `CUDAExecutionProvider`. Without it
+# onnxruntime-gpu falls back to CPU silently - `onnxruntime.get_available_providers()`
+# returns CPUExecutionProvider only, which is exactly the trap this layer removes.
+# See doc/tracking-and-backends.md §3.
+ARG VISION_GPU=0
+RUN if [ "$VISION_GPU" = "1" ]; then \
+        pip install --no-cache-dir -r requirements/vision-gpu.txt; \
+    fi
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib:/usr/local/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/local/lib/python3.11/site-packages/nvidia/cuda_nvrtc/lib
+
+COPY requirements/vision-trt.txt requirements/vision-trt.txt
+
+# VISION_TRT=1 installs the TensorRT runtime, which is the only way the
+# `TensorrtExecutionProvider` rung of `OWL2_EXECUTION_PROVIDER=tensorrt,cuda,cpu`
+# exists. It adds its own library path because the bundled wheels put the builder
+# libraries outside the directories handled above.
+#
+# Kept opt-in like torch: TensorRT engines are keyed to an exact (GPU, driver,
+# TensorRT) triple, so an image built for one machine is a slow, confusing failure on
+# another - and the CUDA rung below it is already GPU-bound at this graph's size.
+ARG VISION_TRT=0
+RUN if [ "$VISION_TRT" = "1" ]; then \
+        pip install --no-cache-dir -r requirements/vision-trt.txt; \
+    fi
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/tensorrt_libs:/usr/local/lib/python3.11/site-packages/tensorrt_lean_libs:${LD_LIBRARY_PATH}
 
 # Copy the entire source code structure
 COPY src/ ./src/

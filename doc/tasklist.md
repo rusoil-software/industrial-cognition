@@ -434,6 +434,28 @@ below is CPU, and it is enough.*
   selection, arming and a read-back test move on `/robot` (protected — arming moves machinery). The operator
   console shows the link state, the discovered devices and the counters in a Robot panel. See
   `doc/robot-integration.md`. Remaining: an RS-485 converter and the physical robot.
+* ✅ ByteTrack + inference backend ladder (2026-11-28). `src/vision/tracking.py` was replaced by a
+  detection-driven ByteTrack: a box can only be extended by a detection, so the reported defect — a
+  rectangle frozen on the looped dev image forever because the OpenCV KCF tracker reports success on a
+  still frame — is structurally impossible. Two association passes (confident / weak), a Kalman filter
+  per track, duplicate collapse, and an expiry budget in both detection rounds (`TRACK_MAX_MISSING_FRAMES`)
+  and wall clock (`TRACK_MAX_MISSING_SECONDS`). `src/vision/backend.py` gained `TorchOwl2Backend` and a
+  device ladder — TensorRT, then eager CUDA, then CPU — behind `VISION_BACKEND=auto` and
+  `VISION_DEVICE=auto`, with the reason for the rung it chose reported in `/status`; the ONNX graph stays
+  the fallback, so an image without torch still serves. The torch stack is opt-in at build time
+  (`--build-arg VISION_TORCH=1`, `requirements/vision-torch.txt`, ~2.5 GB). The exported
+  ONNX graph also gained a **provider chain** — `OWL2_EXECUTION_PROVIDER=tensorrt,cuda,cpu`,
+  each rung dropping itself with a logged reason when its library or device is missing
+  (`requirements/vision-gpu.txt` / `vision-trt.txt`, `VISION_GPU` / `VISION_TRT` build
+  arguments) — so the accelerator path does not need torch at all. 60 new tests
+  (`tests/vision/test_tracking.py`, `test_backend_ladder.py`, `test_onnx_providers.py`).
+  Verified live: `/status.tracking` reports `bytetrack` with 9 tracks born and 8 lost on the
+  still dev replay (the frozen box is gone), and the rebuilt worker advertises
+  `['TensorrtExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider']` while
+  serving on CPU — the GPU rungs cannot be reached on this workstation because Docker
+  Desktop's WSL2 distro has no `/dev/nvidia*` and the node has no `nvidia.com/gpu`
+  capacity (evidence table in `doc/tracking-and-backends.md` §7.3). See
+  `doc/tracking-and-backends.md`.
 * ✅ Observability Integration: Prometheus scrape endpoints on every service checkpoint.
   **Done (2026-11-28).** The API serves `/metrics` on its own port (unauthenticated, see
   `doc/observability.md` §2.2) with request counters/latency histograms, pipeline

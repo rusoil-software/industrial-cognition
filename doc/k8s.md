@@ -212,7 +212,11 @@ block is the service-endpoint contract that the application modules are wired to
 | `RTSP_TRANSPORT` | `tcp` (or `udp`) | `src/camera/capture.py` |
 | `CAMERA_REGISTRY_WATCH` | `1` | capture pod (`src/api/runtime.py`) |
 | `STREAM_FPS` / `STREAM_IDLE_TIMEOUT` | `10` / `15` | `src/api/stream.py` (preview) |
-| `TRACKING_ENABLED` / `TRACKER_TYPE` / `TRACK_FPS` | `1` / `kcf` / `10` | `src/vision/tracking.py` |
+| `TRACKING_ENABLED` / `TRACKER_TYPE` / `TRACK_FPS` | `1` / `bytetrack` / `10` | `src/vision/tracking.py` |
+| `TRACK_IOU_THRESHOLD` / `TRACK_LOW_IOU_THRESHOLD` | `0.3` / `0.5` | `src/vision/tracking.py` (two association passes) |
+| `TRACK_HIGH_THRESHOLD` / `TRACK_LOW_THRESHOLD` | `0.5` / `0.1` | `src/vision/tracking.py` (score bands) |
+| `TRACK_MAX_MISSING_FRAMES` / `TRACK_MAX_MISSING_SECONDS` / `TRACK_MAX_TRACKS` | `5` / `3.0` / `16` | `src/vision/tracking.py` (expiry budget) |
+| `VISION_BACKEND` / `VISION_DEVICE` / `VISION_MODEL_ID` | `auto` / `auto` / `google/owlv2-base-patch16-ensemble` | `src/vision/backend.py` (TensorRT → CUDA → CPU) |
 | `PIPELINE_DISPATCH_INTERVAL_SECONDS` | `0` (dev `10`) | `src/pipeline/runner.py` (sampling) |
 | `PRESENCE_ENABLED` / `PRESENCE_ROI` / `PRESENCE_MIN_AREA` / `PRESENCE_MAX_AREA` / `PRESENCE_MIN_ASPECT` / `PRESENCE_MAX_ASPECT` / `PRESENCE_MIN_CONFIDENCE` / `PRESENCE_MIN_INSIDE` | `0` / `0.15,0.33,0.85,0.85` / `0.02` / `0.20` / `1.0` / `2.6` / `0.10` / `0.5` | `src/vision/presence.py` (station answer) |
 | `PERSIST_DETECTIONS` / `PERSIST_ONLY_DETECTIONS` | `1` / `1` | `src/api/detection_sink.py` |

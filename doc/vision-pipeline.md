@@ -640,10 +640,11 @@ box that jumped once every ten seconds and otherwise sat still. That is not a re
 problem, it is the honest output rate of the detector - which is why the fix is not a faster
 preview but a cheaper estimator between the expensive ones.
 
-`src/vision/tracking.py` seeds one OpenCV tracker per detection from a result, then advances
-them at `TRACK_FPS` (10) on the newest frames. The capture process owns the pool: a tracker
-needs pixel data and the frames are already there, and shipping frames to a worker to draw
-boxes would cost more than the tracking.
+`src/vision/tracking.py` is a ByteTrack implementation — not an image tracker. It keeps a
+constant-velocity Kalman filter per track, associates whole detections to tracks by overlap,
+and can therefore only ever report what the detector found. The capture process owns the pool
+because it owns the frame timeline and the detection results arrive there; no pixel work
+happens any more (see `doc/tracking-and-backends.md` §2 for the stages).
 
 Four decisions are worth recording.
 
@@ -653,10 +654,17 @@ when the frame was captured - correct geometry, wrong time, and visibly lagging.
 starts where the object is *now*, which trades a little box error for a box that is on the
 object.
 
-**KCF by default, CSRT on request.** CSRT survives occlusion better and costs several times
-more per update. At 10 updates/s next to a 2-thread inference, the cheaper tracker that
-drifts is more useful than the accurate one that steals CPU. `TRACKER_TYPE` overrides, and
-the fallback order is kcf -> csrt -> mil, so a build with only one tracker still works.
+**ByteTrack, because only detections may extend a track.** The previous implementation ran
+one OpenCV tracker (KCF/CSRT/MIL) per detection and asked it to follow the patch. Those
+trackers report success on a *still* frame, so `missed` never grew, a box seeded once never
+expired, and the dev replay showed a rectangle frozen on the looped JPEG forever - the
+operator-reported defect. A detection-driven tracker cannot fail that way: `update()` only
+predicts, and a track dies when a detection round does not refresh it. The two-byte
+thresholds follow the paper: stage 1 matches confident detections (`TRACK_HIGH_THRESHOLD`
+0.5, overlap `TRACK_IOU_THRESHOLD` 0.3), stage 2 lets a weak detection between
+`TRACK_LOW_THRESHOLD` (0.1) and the high threshold refresh an existing track at
+`TRACK_LOW_IOU_THRESHOLD` (0.5) — the pass that keeps a part alive while it is partially
+occluded — but never create one.
 
 **Matching is label-gated, by overlap or by distance.** A new detection with IoU >= 0.3
 against a live track *of the same label* keeps that track's identity and tracker. Overlap
@@ -665,7 +673,10 @@ further than their own width between two results, so the next detection did not 
 old box at all - a second tracker started and the first expired next to it, leaving two boxes
 on one object once the person stopped. A detection therefore also matches the nearest
 same-label track whose centre is within 25 % of the frame diagonal (`match_distance`;
-0 disables the rule). Unmatched tracks age out after 5 consecutive misses. Without the label
+0 disables the rule). Unmatched tracks age out after `TRACK_MAX_MISSING_FRAMES` (5) detection
+rounds **or** `TRACK_MAX_MISSING_SECONDS` (3.0) of wall clock, whichever comes first — a budget
+in frames alone hides a pipeline whose detection rate collapsed, and a budget in seconds alone
+expires every track during a slow start. Without the label
 gate, `robot` and `person` boxes swap identities whenever they overlap. Two same-label tracks
 that do converge to IoU >= 0.6 are collapsed into the older id, because two boxes on one
 object are worse than one: the operator cannot tell which to trust.

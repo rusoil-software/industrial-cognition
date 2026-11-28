@@ -42,6 +42,13 @@
 .PARAMETER SkipMinikube
     Only make sure the Docker engine is up (used by `install.ps1 -SkipCluster`).
 
+.PARAMETER Gpus
+    GPU request for the node container, passed to `minikube start --gpus=...` (for
+    example `all`). This is fixed when the node is created, so it needs `-Recreate` to
+    take effect on an existing cluster. On this host Docker Desktop registers the
+    `nvidia` runtime and the node then sees the card; without it the vision worker
+    silently runs on CPU.
+
 .PARAMETER DockerTimeoutSeconds
     How long to wait for Docker Desktop to start (default 180).
 
@@ -58,6 +65,7 @@ param(
     [switch]$Offline,
     [switch]$Recreate,
     [switch]$SkipMinikube,
+    [string]$Gpus = "",
     [int]$DockerTimeoutSeconds = 180,
     [int]$StartTimeoutSeconds = 900
 )
@@ -251,6 +259,23 @@ $startArgs = @(
     "--wait-timeout=${StartTimeoutSeconds}s"
 )
 
+# GPU passthrough. This is a property of the *node container*, so it can only take
+# effect when the node is created - `minikube delete` first (`-Recreate`). Naming a
+# request here on an existing node is a no-op with a warning from minikube, which is
+# why the flag is reported rather than assumed.
+#
+# The runtime switch is not optional: minikube refuses `--gpus` outright on containerd
+# ("The gpus flag can only be used with the docker driver and docker container-runtime"),
+# because the NVIDIA container runtime hook it relies on is a dockerd feature. So asking
+# for a GPU changes the node's container runtime to docker for the whole profile - which
+# also means `minikube image load` goes through `docker load` instead of `ctr`. Both
+# work; the images are loaded by the installer either way.
+if ($Gpus) {
+    $startArgs += "--container-runtime=docker"
+    $startArgs += "--gpus=$Gpus"
+    Good "requesting GPU passthrough from Docker Desktop (--gpus=$Gpus, node runtime: docker)"
+}
+
 if ($Offline) {
     $env:MINIKUBE_WANTUPDATENOTIFICATION = "false"
     $env:MINIKUBE_WANTREPORTERRORPROMPT = "false"
@@ -293,4 +318,22 @@ if ($LASTEXITCODE -ne 0) {
 
 Invoke-Native "minikube" @("update-context") | Out-Null
 Good "minikube is running"
+
+# The device plugin is the second half of GPU passthrough, and the half that is easy to
+# forget: `--gpus` lets the node container see the card, but nothing advertises it as a
+# schedulable `nvidia.com/gpu` resource until this addon runs. Without it a Deployment
+# that asks for a GPU stays Pending forever with "0/1 nodes are available: 1
+# Insufficient nvidia.com/gpu" - which reads like a broken manifest rather than a
+# missing plugin. Only done when a GPU was requested: on a CPU-only machine the addon
+# would install a DaemonSet that can never work.
+if ($Gpus) {
+    Step "nvidia device plugin"
+    Invoke-Native "minikube" @("addons", "enable", "nvidia-device-plugin") | Out-Null
+    if ($global:LASTEXITCODE -ne 0) {
+        Warn "the nvidia-device-plugin addon could not be enabled; a GPU Deployment will stay Pending"
+    } else {
+        Good "device plugin enabled (the addon may still be pulling its image)"
+    }
+}
+
 exit 0

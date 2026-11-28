@@ -268,6 +268,76 @@ The full operating guide — resource map, configuration and secret contract, st
 requirements, scaling, GPU scheduling, observability and a troubleshooting table — is
 [`doc/k8s.md`](doc/k8s.md).
 
+### Building the images: CPU, CUDA, TensorRT
+
+There are two images: `industrial-cognition/api` (API + operator console + the dev
+camera replay) and `industrial-cognition/vision` (the Celery worker that runs OWLv2).
+Only the worker has optional accelerators; the default build is CPU-only and needs
+nothing beyond Docker.
+
+| Build | Worker image size | What the host needs |
+| --- | --- | --- |
+| default | ~1 GB | nothing — ONNX Runtime on `CPUExecutionProvider` |
+| `VISION_GPU=1` | ~2.5 GB | NVIDIA driver + container runtime exposing `/dev/nvidia*` |
+| `VISION_TRT=1` | +~1 GB | the above, plus a GPU whose driver matches the bundled TensorRT |
+| `VISION_TORCH=1` | +~2.5 GB | Python-level PyTorch; only for `VISION_BACKEND=owl2-torch` |
+
+`install.ps1` / `install.cmd` read these from the **environment**:
+
+```powershell
+# CPU only (the default): small image, serves on CPUExecutionProvider
+.\install.cmd
+
+# CUDA: installs the CUDA 12 / cuDNN 9 runtime wheels the onnxruntime-gpu build needs
+$env:VISION_GPU = "1"; .\install.cmd
+
+# TensorRT on top of CUDA: the fastest rung, and the most fragile
+$env:VISION_GPU = "1"; $env:VISION_TRT = "1"; .\install.cmd
+
+# PyTorch/transformers backend instead of the exported ONNX graph
+$env:VISION_TORCH = "1"; .\install.cmd
+```
+
+On Linux/macOS the same switches are build-time variables of
+[`k8s/scripts/build-images.sh`](k8s/scripts/build-images.sh):
+
+```sh
+VISION_GPU=1 VISION_TRT=1 ./k8s/scripts/build-images.sh --tag dev --load-minikube
+```
+
+By hand, they are plain Docker build arguments on
+[`src/vision/Dockerfile.worker`](src/vision/Dockerfile.worker):
+
+```sh
+docker build --build-arg VISION_GPU=1 --build-arg VISION_TRT=1 \
+             -f src/vision/Dockerfile.worker -t industrial-cognition/vision:dev .
+```
+
+There are two independent choices and it pays to keep them apart:
+
+1. **Which engine the worker runs** — `VISION_BACKEND` (`auto`, `owl2` for the ONNX
+   graph, `owl2-torch` for PyTorch) and `VISION_DEVICE` (`auto`, `tensorrt`, `cuda`,
+   `cpu`). `auto` picks the fastest thing that actually loads.
+2. **Which libraries the image contains** — the `VISION_*` build arguments above.
+   Asking for TensorRT in an image built without `VISION_TRT=1` does not fail: the
+   backend drops that rung, logs why, and serves on the next one. `GET /status` and
+   the worker log always name the engine that ran, so "it's slower than expected" is
+   never because of a silent CPU fallback.
+
+For the ONNX path the provider chain is set with
+`OWL2_EXECUTION_PROVIDER=tensorrt,cuda,cpu` (the base manifests already do this), and
+each missing rung removes itself with a reason — see
+[`doc/tracking-and-backends.md`](doc/tracking-and-backends.md) §3.
+
+> [!NOTE]
+> **The kernel is not the GPU.** Kubernetes also needs the driver exposed to the
+> container runtime, or a `nvidia.com/gpu` request leaves the pod `Pending` forever.
+> On a real GPU node add the device plugin (a `minikube addons enable
+> nvidia-device-plugin` or the NVIDIA k8s-device-plugin DaemonSet), then apply the GPU
+> request patch. On Docker Desktop for Windows the GPU is often visible to Windows but
+> **not** to WSL2 — `docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi`
+> is the one-line test; if it fails there, no Kubernetes configuration will fix it.
+
 <!-- USAGE EXAMPLES -->
 ## Usage
 

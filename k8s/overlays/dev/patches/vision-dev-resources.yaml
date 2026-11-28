@@ -16,14 +16,18 @@
 # date   : 2026-Oct-4
 # ==============================================================================
 #
-# Dev overlay: one CPU-only inference worker.
+# Dev overlay: one inference worker, CPU by default.
 #
 # The base asks for 2 replicas at 2Gi/6Gi each, which will not schedule on a
 # typical development machine. One replica at 1Gi/4Gi exercises the whole
 # RabbitMQ -> worker -> Redis/MinIO path without the footprint.
 #
-# `OWL2_EXECUTION_PROVIDER` already defaults to `CPUExecutionProvider` in the
-# base Deployment and the ConfigMap, so nothing else is needed for CPU-only.
+# The GPU is deliberately NOT requested here. `patches/vision-gpu.yaml` holds that
+# block, and it is left out of the default overlay on purpose: a pod that requests
+# `nvidia.com/gpu` on a node without the device plugin stays Pending forever, which
+# looks like a broken deployment. Add the patch (one kustomization line) on a machine
+# where `kubectl get node minikube -o jsonpath='{.status.allocatable}'` shows
+# `nvidia.com/gpu` - see doc/k8s.md "Running inference on the GPU".
 apiVersion: apps/v1
 kind: Deployment
 metadata:

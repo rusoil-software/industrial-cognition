@@ -1,0 +1,21 @@
+# NVIDIA TensorRT for the ONNX Runtime TensorRT execution provider.
+#
+# Installed only with `--build-arg VISION_TRT=1`. It is the last rung of the ONNX
+# ladder (`OWL2_EXECUTION_PROVIDER=tensorrt,cuda,cpu`) and the fastest one, but it is
+# also the most fragile: the engine cache is keyed by the exact GPU, driver and
+# TensorRT versions, and a mismatched pair fails at session creation.
+#
+# The `tensorrt-cu12` wheels bundle the builder libraries (`libnvinfer*`), which is
+# what ONNX Runtime looks for when it creates a TensorrtExecutionProvider. Without
+# them the provider is advertised by `get_available_providers()` and then fails on
+# the first session - which is why `src/vision/backend.py::_tensorrt_usable()`
+# checks for the module and drops the provider from the chain instead of crashing.
+#
+# requirements/base.txt pins `tensorrt-cu12` for the api image; this file pins the
+# same version for the worker so both halves of the service agree.
+tensorrt-cu12==10.16.1.11
+tensorrt-cu12-libs==10.16.1.11
+
+# The engine cache lives in OWL2_TRT_CACHE (default /tmp/owl2-trt). Mount a volume
+# there in production, otherwise each worker start rebuilds the engines: a 3600-query
+# OwlViT graph takes tens of seconds to a few minutes to compile.

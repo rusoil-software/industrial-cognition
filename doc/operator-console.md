@@ -153,7 +153,9 @@ stale_after_seconds: 5.0}` and `tracking {enabled: true, tracker: "kcf", tracks:
 seeded: 7, updated: 23, lost: 0}`, and a WebSocket listener saw 6 `tracks` messages in
 30 s with `track_id`, `object_type`, normalised geometry, `age` and `stale` for
 `robot 0.2745`, `robot 0.2687` and `person 0.2197`. The publisher, which used to drop a
-client at 30 s, kept one for 75 s and 711 frames.
+client at 30 s, kept one for 75 s and 711 frames. (The tracker in that run was the OpenCV KCF
+implementation; it has since been replaced by ByteTrack, so `tracking.tracker` now reads
+`bytetrack` — see `doc/tracking-and-backends.md`.)
 
 ## Not built yet
 

@@ -1,0 +1,23 @@
+# CUDA runtime libraries for the GPU rung of the vision worker.
+#
+# Installed only when the image is built with `--build-arg VISION_GPU=1`. Two reasons
+# these are wheels and not a CUDA base image:
+#
+#   * `python:3.11-slim` is the base for every image in this repo, and switching the
+#     worker to an NVIDIA base would mean maintaining a second Python install and a
+#     second set of layers for a few hundred megabytes of shared libraries;
+#   * the wheels are version-matched to the CUDA minor `onnxruntime-gpu==1.24.4` was
+#     compiled against, which an arbitrary `nvidia/cuda:12.x` tag is not.
+#
+# `onnxruntime-gpu` needs CUDA 12 and cuDNN 9. Without them it does not fail: it
+# reports only `CPUExecutionProvider` and silently serves on the CPU, which looks like
+# "the GPU did not help" instead of "the GPU was never used". The Dockerfile exports
+# LD_LIBRARY_PATH to the wheel directories so the loader finds them.
+nvidia-cuda-runtime-cu12==12.4.*
+nvidia-cuda-nvrtc-cu12==12.4.*
+nvidia-cublas-cu12==12.4.*
+nvidia-cudnn-cu12==9.*
+# TensorRT is deliberately absent: the ONNX graph runs on CUDAExecutionProvider
+# first. Add `tensorrt-cu12` (already pinned in requirements/base.txt) and switch
+# OWL2_EXECUTION_PROVIDER to TensorrtExecutionProvider when engine caching is set up -
+# see doc/tracking-and-backends.md §3.

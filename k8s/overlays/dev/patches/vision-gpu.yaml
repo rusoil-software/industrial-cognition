@@ -1,0 +1,77 @@
+# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# author : Konstantin Ustiuzhanin
+# date   : 2026-Nov-28
+# ==============================================================================
+#
+# OPTIONAL: run the inference worker on the GPU.
+#
+# Not referenced by `kustomization.yaml`, because a pod that requests
+# `nvidia.com/gpu` on a node without a working device plugin stays Pending forever
+# and the failure reads as a broken manifest rather than a missing driver.
+#
+# Prerequisite check - this must print a number, not an empty string:
+#
+#   kubectl get node minikube -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'
+#
+# To get that number on minikube with the Docker driver, all four of these have to be
+# true at once (doc/k8s.md "Running inference on the GPU" walks through them):
+#
+#   1. the node container was created with GPU passthrough
+#      (`install.ps1 -Recreate -Gpus all`, which also switches the node's container
+#      runtime to docker - minikube rejects `--gpus` on containerd);
+#   2. the host's container runtime can actually create `/dev/nvidia*` - on Docker
+#      Desktop this means the NVIDIA container toolkit installed in its WSL distro.
+#      If `docker run --rm --gpus all busybox ls /dev/nvidia0` reports "No such file
+#      or directory", nothing inside a pod can see the card and no manifest change
+#      will help;
+#   3. `minikube addons enable nvidia-device-plugin` (cluster-up does this for you
+#      when `-Gpus` is given);
+#   4. the worker image was built with `VISION_GPU=1` (CUDA/cuDNN wheels) and, for the
+#      top rung, `VISION_TRT=1`.
+#
+# Then add this file under the dev overlay's `patches:` list.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision
+  namespace: cogni-ns
+spec:
+  template:
+    spec:
+      containers:
+        - name: vision
+          env:
+            # A chain, not a single provider: TensorRT compiles what it can, CUDA runs
+            # the rest, and the CPU finishes the handful of nodes neither can take.
+            # A rung that is unavailable is dropped with a warning rather than
+            # failing the worker, so this value is safe to set even before the image
+            # actually carries TensorRT.
+            - name: OWL2_EXECUTION_PROVIDER
+              value: tensorrt,cuda,cpu
+            # TensorRT engines are keyed to one (GPU, driver, TensorRT) triple. Cache
+            # them on a volume or every worker start pays the graph build again.
+            - name: OWL2_TRT_CACHE
+              value: /var/tmp/owl2-trt
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: trt-cache
+              mountPath: /var/tmp
+      volumes:
+        - name: trt-cache
+          emptyDir:
+            sizeLimit: 4Gi
