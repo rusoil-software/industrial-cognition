@@ -410,12 +410,20 @@ below is CPU, and it is enough.*
   runs without a camera). See doc/operator-console.md. Missing before any network
   exposure: authentication.
 
-* 🟡 End-to-End Testing: Write and execute full integration tests covering the entire pipeline (Camera -> Vision -> Modbus).
+* ✅ End-to-End Testing: Write and execute full integration tests covering the entire pipeline (Camera -> Vision -> Modbus).
   **Live deployment done (2026-10-17):** the whole stack runs on minikube — all pods `Running`, schema migrated,
   service discovery, prompt repository against real Postgres, and the full
   API → RabbitMQ → vision worker → Redis task path verified with a real JPEG (0.30 s, 2 detections).
-  Six deployment bugs were found and fixed; see `doc/k8s.md` "Live run". Remaining: real camera/OWLv2/Modbus
-  hardware, and automated assertions rather than a smoke script.
+  Six deployment bugs were found and fixed; see `doc/k8s.md` "Live run".
+  **Automated assertions (2026-11-28):** `scripts/e2e_pipeline.py` holds 31 checks that exit non-zero on
+  failure — public probes, the auth gate, snapshot/stream framing, the prompt round-trip (restored in
+  `finally`), pipeline counters and freshness, the vision hop, the WebSocket greeting and detection
+  envelope, and the robot leg through `RobotCommandManager` + `SimulatedTransport` down to the two
+  register writes. `tests/e2e/test_live_deployment.py` is the pytest face (skips without `IC_E2E_URL`),
+  and the CI `cluster` job runs the script in the api pod with `--skip-vision` because that job scales
+  the workers out. Verified live: 31 passed, 0 failed, 0 skipped. `scripts/smoke_auth.py` now returns its
+  verdict instead of always exiting 0. See `doc/e2e.md`. Remaining: real camera/OWLv2/Modbus hardware, and
+  the robot leg over a live Modbus server once a service actually calls `RobotCommandManager`.
 * ✅ Observability Integration: Prometheus scrape endpoints on every service checkpoint.
   **Done (2026-11-28).** The API serves `/metrics` on its own port (unauthenticated, see
   `doc/observability.md` §2.2) with request counters/latency histograms, pipeline

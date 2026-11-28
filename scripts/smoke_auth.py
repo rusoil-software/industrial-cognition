@@ -106,7 +106,11 @@ def main() -> None:
     failed = [name for name, ok, _ in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
     print("AUTH OK" if not failed else f"AUTH FAILED: {failed}")
+    # Return the verdict, not just print it. The CI step used to call this
+    # script and trust the exit status, which was always 0, so a deployment
+    # whose auth gate was wide open still produced a green build.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

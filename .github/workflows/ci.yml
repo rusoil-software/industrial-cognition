@@ -255,6 +255,14 @@ jobs:
           # is an emptyDir). The script is standalone - it imports nothing from the repository.
           kubectl -n cogni-ns exec -i deploy/api -- python - < scripts/smoke_auth.py
 
+      - name: End-to-end pipeline assertions
+        run: |
+          # Same file the release runbook uses (doc/e2e.md); it exits non-zero on the first
+          # failed check, which is what makes this a test rather than a console dump.
+          # `--skip-vision` because the workers are scaled to 0 above - the vision hop and the
+          # detection envelope need a worker, and both are SKIPped rather than passed.
+          kubectl -n cogni-ns exec -i deploy/api -- python - < scripts/e2e_pipeline.py --skip-vision
+
       - name: Diagnostics on failure
         if: failure()
         run: |
