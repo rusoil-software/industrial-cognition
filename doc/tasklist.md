@@ -536,8 +536,21 @@ below is CPU, and it is enough.*
       `model-cache` claim. `src/vision/Dockerfile.worker.dockerignore` is what lets the artifact into that build
       context without putting it in the API image. Verified live: `/app/models/owl2_model.onnx` 307,659,194 B
       inside the pod, `loading OWLv2 from /app/models/owl2_model.onnx`, 38/38 e2e checks after the rebuild.
-      Design record: `doc/model-image.md`. *Still open under this heading:* (a) the vendor-verified runtime base
-      image, and a baked TensorRT engine per target GPU.
+      Design record: `doc/model-image.md`. *Still open under this heading:* a baked TensorRT engine per
+      target GPU.
+    * **✅ Done (2026-11-29): the vendor runtime base image was evaluated and rejected on evidence.** Three
+      candidates, all measured rather than assumed: `mcr.microsoft.com/azureml/onnxruntime` resolves but its
+      config blob reports `CUDA_VERSION=10.2.89` / `CUDNN_VERSION=8.2.0.53` and its tags stop at ORT `v1.7.0`
+      (2021), i.e. no Ada (sm_89) support for the RTX 4060; `nvcr.io/nvidia/onnxruntime:24.08-py3` answers
+      `denied: requested access to the resource is denied` (NGC credential, which an offline target machine
+      cannot have); `nvidia/cuda:12.x-cudnn*-runtime-ubuntu22.04` ships Python 3.10 against the project's
+      pinned 3.11.9. The worker therefore keeps `python:3.11-slim` and installs **NVIDIA's own CUDA 12 /
+      cuDNN 9 / TensorRT wheels** — vendor-built binaries, version-locked to `onnxruntime-gpu==1.24.4`,
+      delivered by pip instead of by a base image. `tests/vision/test_gpu_requirements.py` pins that
+      contract (one runtime pin, CUDA 12 wheels, cuDNN 9, every wheel on `LD_LIBRARY_PATH`, the opt-in
+      arg wired through both installers, and the decision itself). Design record:
+      `doc/runtime-image.md`. *Not verified here, because no GPU is reachable from this machine:* CUDA
+      latency on the target card.
 
 
 **16. &#9745; Measure the candidate detectors instead of arguing about them.** - done 2026-10-21

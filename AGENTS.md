@@ -126,14 +126,14 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
 ## Testing and CI (2026-11-29)
 
 - **`pytest` is now installed in `.venv` (9.2.0), but the venv is not the CI environment.**
-  It carries `transformers`, `torch`, `onnxruntime` and `httpx`, and lacks the app stack:
-  `sqlalchemy`, `fastapi`, `pydantic`, `pyjwt` and `pytest-asyncio` are all absent, so plain
-  `pytest tests` stops at collection on `tests/api` and `tests/camera`. The selection that runs
+  It now carries the app stack (`fastapi`, `pydantic`, `sqlalchemy`, `PyJWT`,
+  `pytest-asyncio`), which gets collection down to five modules; those five still need
+  `pydantic-settings`, `greenlet`, `cryptography` and `uvicorn`. The selection that runs
   green locally is:
   `.\.venv\Scripts\python.exe -m pytest tests\vision tests\robot tests\pipeline tests\observability tests\k8s tests\scripts -q`
-  (496 passed, 2 skipped, about three minutes). Anything that imports `src.api`, `src.db` or
-  awaits a coroutine needs the image or CI. The `asyncio_mode` warning in that run is the same
-  missing `pytest-asyncio`.
+  (508 passed, about three minutes). `tests/camera` needs `cryptography`, `tests/api` needs
+  `uvicorn`/`greenlet`, `tests/owl` needs `pydantic-settings` — all present in the images and CI,
+  so anything that imports `src.api` or `src.db` is verified there rather than here.
 - **A locally-runnable test is worth more than a CI-only one, and it will drift.** The
   preprocessing cross-check against `Owlv2ImageProcessor` had asserted array equality since it
   was written, and only surfaced as a failure once `transformers` and pytest coexisted locally:
@@ -223,6 +223,13 @@ worker image carries `/app/models/owl2_model.onnx` and `/app/models/text_queries
 - **TensorRT engines are never baked.** An engine is keyed to one (GPU, driver, TensorRT) triple;
   a baked engine is an image that works on the machine that built it and fails obscurely
   elsewhere. The runtime builds it per session instead.
+- **The GPU rung is wheels, not a vendor base image.** `VISION_GPU=1` installs NVIDIA's
+  `nvidia-*-cu12` / `nvidia-cudnn-cu12==9.*` wheels into the pinned `python:3.11-slim`, and
+  `LD_LIBRARY_PATH` must name every one of them. The vendor containers were rejected on measured
+  evidence: the Azure ML ONNX Runtime image is CUDA 10.2 (cannot run on the RTX 4060's sm_89),
+  `nvcr.io/nvidia/onnxruntime` needs an NGC credential an offline machine cannot present, and
+  `nvidia/cuda` bases ship Python 3.10. `doc/runtime-image.md`; pinned by
+  `tests/vision/test_gpu_requirements.py`.
 
 ## Repo conventions
 

@@ -110,6 +110,12 @@ contains no `celery`, so a worker started from it dies with
 `onnxruntime==1.24.4` while `vision.txt` pins `onnxruntime-gpu==1.24.4`, and pip cannot satisfy both.
 `k8s/scripts/build-images.sh` builds both images.
 
+The worker's GPU rung is built from the same `python:3.11-slim` base plus NVIDIA's CUDA 12 /
+cuDNN 9 / TensorRT wheels (`VISION_GPU=1`, `VISION_TRT=1`), not from a vendor CUDA or ONNX Runtime
+base image: the vendor ONNX Runtime containers are either frozen at CUDA 10.2 (no Ada support) or
+behind an NGC credential an offline machine cannot present. The evidence and the version matrix are
+in `doc/runtime-image.md`; `tests/vision/test_gpu_requirements.py` pins the wheel set.
+
 ### The Modbus simulator (`modbus-sim`)
 
 `deployment-modbus-sim.yaml` runs `src.robot.simulator` on the `api` image
