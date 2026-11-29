@@ -230,6 +230,10 @@ data:
   # default because a controller reading the block is why the link exists; the legacy
   # xy+trigger write (40001/40003) stays on so an older PLC keeps working.
   ROBOT_BLOCK_PUBLISH: "1"
+  # Whether the block is written from boot. Off: the operator starts the stream from the
+  # console once a controller is selected, and a pod that restarts at 03:00 must not start
+  # writing to a bus nobody is watching. Set to "1" for an unattended line.
+  ROBOT_STREAM: "0"
   ROBOT_BLOCK_REGISTER: "40100"
   ROBOT_BLOCK_RECORD_REGISTER: "40110"
   ROBOT_BLOCK_TRIGGER_REGISTER: "40199"

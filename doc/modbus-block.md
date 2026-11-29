@@ -191,10 +191,15 @@ document cannot drift from the encoder without a failing test.
 | `ROBOT_BLOCK_TRIGGER_VALUE` | `1` | Value that latches a frame. |
 | `ROBOT_BLOCK_SLOTS` | `8` | Record slots; the block is fixed-size, so this is a deployment decision. |
 | `ROBOT_BLOCK_PUBLISH` | `1` | Set `0` to keep the move request but stop publishing the block. |
+| `ROBOT_STREAM` | `0` | Start with the live stream already on, for an unattended line. |
 
-The block is published whether or not the link is armed: arming governs whether
-the arm may **move**, and the publication is the answer stream a PLC reads for its
-own logic. `ROBOT_MIN_INTERVAL_SECONDS` throttles both.
+The block is published whenever the **stream switch** is on (`POST /robot/stream`,
+the *start stream* button in the console), and the switch starts **off** after every
+restart. It is deliberately separate from arming: arming governs whether the arm may
+**move**, the stream governs whether the controller hears about frames at all, so a
+commissioning engineer can fill the PLC's view without handing the arm permission to
+act. `ROBOT_MIN_INTERVAL_SECONDS` throttles both, and `GET /robot` counts the frames
+dropped while paused as `skipped_not_streaming`.
 
 ---
 

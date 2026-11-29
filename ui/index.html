@@ -285,23 +285,35 @@
         <aside class="panel robot-panel" v-if="robot && robot.enabled">
           <h2>Robot link</h2>
           <p class="muted">
-            Answers go to a Modbus controller. Nothing moves until the link is armed, and a
-            restart disarms it.
+            Tracked objects are published to a Modbus controller. The stream has to be
+            switched on, and stops when the service restarts. Arming is separate: it decides
+            whether the arm may move, not whether the controller hears about the cell.
           </p>
 
           <div class="robot-state">
-            <span :class="['pill', robot.armed ? 'ok' : 'neutral']">
-              {{ robot.armed ? 'armed' : 'disarmed' }}
-            </span>
             <span :class="['pill', robot.link.connected ? 'ok' : 'neutral']">
               {{ robot.link.connected ? 'connected' : 'not connected' }}
+            </span>
+            <span :class="['pill', robot.streaming ? 'ok' : 'neutral']">
+              {{ robot.streaming ? 'streaming' : 'stream paused' }}
+            </span>
+            <span :class="['pill', robot.armed ? 'ok' : 'neutral']">
+              {{ robot.armed ? 'armed' : 'disarmed' }}
             </span>
           </div>
           <p class="muted robot-transport">{{ robot.link.transport }}</p>
           <p v-if="robot.link.last_error" class="message error">{{ robot.link.last_error }}</p>
 
           <div class="actions">
-            <button class="primary" @click="toggleArm" :disabled="robotBusy">
+            <button
+              class="primary"
+              @click="toggleStream"
+              :disabled="robotBusy || !robot.link.connected"
+              title="Publish the tracked objects of every frame to the controller"
+            >
+              {{ robot.streaming ? 'pause stream' : 'start stream' }}
+            </button>
+            <button class="ghost" @click="toggleArm" :disabled="robotBusy">
               {{ robot.armed ? 'disarm' : 'arm' }}
             </button>
             <button class="ghost" @click="discoverRobot" :disabled="robotBusy">discover</button>
@@ -315,6 +327,44 @@
             </button>
           </div>
           <p v-if="robotMessage" :class="['message', robotMessageKind]">{{ robotMessage }}</p>
+
+          <h3>Controller</h3>
+          <p class="muted">
+            Discovery only sweeps the hosts this deployment was configured with, so a
+            controller on another subnet is entered by hand.
+          </p>
+          <div class="robot-target">
+            <label>
+              host
+              <input
+                type="text"
+                v-model.trim="targetForm.host"
+                placeholder="192.168.0.10"
+                :disabled="robotBusy"
+              />
+            </label>
+            <label>
+              port
+              <input
+                type="number"
+                min="1"
+                max="65535"
+                v-model.number="targetForm.port"
+                :disabled="robotBusy"
+              />
+            </label>
+            <button
+              class="ghost"
+              @click="connectRobot"
+              :disabled="robotBusy || !targetForm.host"
+            >
+              connect
+            </button>
+          </div>
+          <p class="muted">
+            current: {{ robot.target.host || 'none' }}:{{ robot.target.port }}
+            · unit {{ robot.target.unit_id }}
+          </p>
 
           <div class="robot-devices" v-if="robotDevices.length">
             <div
@@ -336,7 +386,9 @@
 
           <table class="applied">
             <tbody>
-              <tr><th>written</th><td>{{ robot.counters.sent }}</td></tr>
+              <tr><th>frames published</th><td>{{ robot.counters.published }}</td></tr>
+              <tr><th>objects over slots</th><td>{{ robot.counters.skipped_capacity }}</td></tr>
+              <tr><th>moves written</th><td>{{ robot.counters.sent }}</td></tr>
               <tr><th>refused</th><td>{{ robot.counters.refused }}</td></tr>
               <tr><th>failed</th><td>{{ robot.counters.failed }}</td></tr>
               <tr><th>skipped</th><td>{{ robotSkipped }}</td></tr>

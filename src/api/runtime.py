@@ -173,6 +173,16 @@ def robot_set_armed(armed: bool) -> bool:
     return get_robot_bridge().set_armed(armed)
 
 
+def robot_set_streaming(enabled: bool) -> bool:
+    """Turn the live publication stream on or off.
+
+    Separate from arming: this decides whether the controller hears about frames at
+    all, which is what an operator commissioning a PLC needs without also handing the
+    arm permission to move.
+    """
+    return get_robot_bridge().set_streaming(enabled)
+
+
 def robot_set_geometry(geometry: Any) -> Any:
     """Apply a measured camera geometry to the live bridge.
 

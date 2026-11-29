@@ -520,6 +520,13 @@ def check_visuals_robot_api(run: Run, session: httpx.Client) -> None:
     )
 
     try:
+        streamed = _json_or_none(session.post("/robot/stream", json={"enabled": True}))
+        run.record(
+            "POST /robot/stream -> on",
+            bool((streamed or {}).get("streaming")),
+            json.dumps(streamed)[:120],
+        )
+
         armed = _json_or_none(session.post("/robot/arm", json={"armed": True}))
         run.record(
             "POST /robot/arm -> armed",
@@ -595,6 +602,14 @@ def check_visuals_robot_api(run: Run, session: httpx.Client) -> None:
             "POST /robot/arm -> disarmed",
             isinstance(disarmed, dict) and disarmed.get("armed") is False,
             json.dumps(disarmed)[:120],
+        )
+        # Leave the deployment as it was found: a run must not stream into a controller
+        # the next person did not ask it to talk to.
+        paused = _json_or_none(session.post("/robot/stream", json={"enabled": False}))
+        run.record(
+            "POST /robot/stream -> paused",
+            isinstance(paused, dict) and paused.get("streaming") is False,
+            json.dumps(paused)[:120],
         )
 
 

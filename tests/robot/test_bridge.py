@@ -98,14 +98,19 @@ def bridge_for(
     dry_run: bool = False,
     clock: FakeClock | None = None,
     publish_block: bool = False,
+    streaming: bool = True,
     **kwargs,
 ) -> RobotBridge:
-    """A bridge against the live simulator.
+    """A bridge against the live simulator, with the publication stream on.
 
-    `publish_block` defaults to False here even though the service default is on:
-    the arm tests are about the *move* registers, and having three block writes in
-    the trace of every one of them hides what they are asserting. The block has its
-    own tests below, which switch it on.
+    `streaming` defaults to True here, unlike the service, because most of these
+    tests are about what happens to a frame once an operator has switched the stream
+    on; `test_the_stream_is_paused_until_an_operator_starts_it` covers the default.
+
+    `publish_block` defaults to False even though the service default is on: the arm
+    tests are about the *move* registers, and having three block writes in the trace
+    of every one of them hides what they are asserting. The block has its own tests
+    below, which switch it on.
     """
     service = ModbusService(
         TcpTransport(host=server.host, port=server.port, timeout=2.0),
@@ -120,6 +125,7 @@ def bridge_for(
         target=RobotTarget(host=server.host, port=server.port),
         clock=clock or FakeClock(),
         publish_block=publish_block,
+        streaming=streaming,
         **kwargs,
     )
 
@@ -549,6 +555,82 @@ def test_a_disabled_bridge_publishes_nothing(server: SimulatorServer) -> None:
     bridge = bridge_for(server, enabled=False, publish_block=True)
     assert bridge.on_result(payload())["reason"] == "DISABLED"
     assert server.controller.writes == []
+
+
+# --------------------------------------------------------------------------- #
+# The live stream switch
+# --------------------------------------------------------------------------- #
+def test_the_stream_is_paused_until_an_operator_starts_it(server: SimulatorServer) -> None:
+    """A restart must not start writing to a bus nobody asked it to write to."""
+    bridge = bridge_for(server, publish_block=True, streaming=False)
+    outcome = bridge.on_result(payload())
+
+    assert bridge.streaming is False
+    assert outcome["published"] == {"written": False, "reason": "NOT_STREAMING"}
+    assert bridge.status()["counters"]["skipped_not_streaming"] == 1
+    assert server.controller.writes == []
+
+
+def test_the_stream_defaults_to_paused_without_a_deployment_override(monkeypatch) -> None:
+    monkeypatch.delenv("ROBOT_STREAM", raising=False)
+    bridge = RobotBridge(enabled=False)
+    assert bridge.streaming is False
+
+
+def test_the_environment_can_start_the_stream_on(monkeypatch) -> None:
+    """An unattended line whose controller is there from boot does not want a click."""
+    monkeypatch.setenv("ROBOT_STREAM", "1")
+    bridge = RobotBridge(enabled=False)
+    assert bridge.streaming is True
+
+
+def test_switching_the_stream_on_publishes_the_next_frame(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True, streaming=False)
+    bridge.on_result(payload())
+    assert server.controller.writes == []
+
+    assert bridge.set_streaming(True) is True
+    outcome = bridge.on_result(payload())
+
+    assert outcome["published"]["written"] is True
+    assert read_block(server, bridge)["magic"] == BLOCK_MAGIC
+
+
+def test_pausing_the_stream_stops_the_writes_and_keeps_the_link(
+    server: SimulatorServer,
+) -> None:
+    bridge = bridge_for(server, publish_block=True)
+    bridge.on_result(payload())
+    assert bridge.status()["counters"]["published"] == 1
+
+    assert bridge.set_streaming(False) is False
+    outcome = bridge.on_result(payload())
+
+    assert outcome["published"]["reason"] == "NOT_STREAMING"
+    assert bridge.status()["counters"]["published"] == 1
+    # The link stays open: a paused stream is a normal operating state, not a fault.
+    assert bridge.status()["link"]["connected"] is True
+
+
+def test_streaming_does_not_arm_the_link(server: SimulatorServer) -> None:
+    """The two switches answer different questions and must not move together."""
+    bridge = bridge_for(server, publish_block=True, streaming=True)
+    outcome = bridge.on_result(payload())
+
+    assert bridge.streaming is True
+    assert bridge.armed is False
+    assert outcome["executed"] is False
+    assert outcome["reason"] == "NOT_ARMED"
+    assert server.controller.snapshot().get(RobotMapping().xy_register, 0) == 0
+
+
+def test_arming_does_not_start_the_stream(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True, streaming=False)
+    bridge.set_armed(True)
+    outcome = bridge.on_result(payload())
+
+    assert outcome["published"]["reason"] == "NOT_STREAMING"
+    assert outcome["executed"] is True
 
 
 

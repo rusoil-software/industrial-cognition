@@ -135,10 +135,13 @@ exception PDU back and read as a liveness failure.
 `k8s/base/app-config.yaml` sets the block layout a PLC reads (`doc/modbus-block.md`):
 `ROBOT_BLOCK_REGISTER=40100`, `ROBOT_BLOCK_RECORD_REGISTER=40110`,
 `ROBOT_BLOCK_TRIGGER_REGISTER=40199`, `ROBOT_BLOCK_SLOTS=8` and
-`ROBOT_BLOCK_PUBLISH=1`. The last one is the only surprising default: the block is
-published **whether or not the link is armed**, because arming decides whether the arm
-may move, while the block is the answer stream a PLC polls for its own logic. Set
-`ROBOT_BLOCK_PUBLISH=0` to keep the legacy `40001`/`40003` pair and stop the block.
+`ROBOT_BLOCK_PUBLISH=1`. `ROBOT_BLOCK_PUBLISH` only decides whether the block *exists*;
+the frames themselves flow while the operator's stream switch is on
+(`POST /robot/stream`, `ROBOT_STREAM=1` to start switched on). The two switches are
+independent on purpose: the block is the answer stream a PLC polls for its own logic,
+while arming decides whether the arm may move - so a controller can be filled with
+data while the arm stays out of the loop. Set `ROBOT_BLOCK_PUBLISH=0` to keep the
+legacy `40001`/`40003` pair and stop the block entirely.
 
 `ROBOT_CAMERA_HEIGHT_MM` and `ROBOT_CAMERA_FOV_DEGREES` seed the projection on a fresh
 install. They are not the source of truth: the operator sets both in the console, which

@@ -112,6 +112,24 @@ def test_arming_returns_the_new_state(monkeypatch) -> None:
     assert calls == [True]
 
 
+def test_the_stream_switch_returns_the_new_state(monkeypatch) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        runtime, "robot_set_streaming", lambda enabled: calls.append(enabled) or enabled
+    )
+    monkeypatch.setattr(runtime, "robot_status", lambda: {"enabled": True})
+    payload = robot_routes.robot_stream(robot_routes.StreamRequest(enabled=True))
+    assert payload["streaming"] is True
+    assert calls == [True]
+
+
+def test_the_stream_switch_can_pause(monkeypatch) -> None:
+    monkeypatch.setattr(runtime, "robot_set_streaming", lambda enabled: enabled)
+    monkeypatch.setattr(runtime, "robot_status", lambda: {"enabled": True})
+    payload = robot_routes.robot_stream(robot_routes.StreamRequest(enabled=False))
+    assert payload["streaming"] is False
+
+
 def test_a_test_move_without_a_link_is_a_503(monkeypatch) -> None:
     monkeypatch.setattr(
         runtime,

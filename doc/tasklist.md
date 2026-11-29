@@ -508,6 +508,16 @@ below is CPU, and it is enough.*
   `40001`/`40003` pair is still written so an older PLC keeps working, and `ROBOT_BLOCK_PUBLISH=0` turns the
   block off. Design record: `doc/modbus-block.md`; how a PLC reads it: `README.md` "Reading what the system
   publishes to Modbus"; verified live against `modbus-sim` and by the in-cluster e2e run.
+* ✅ **The stream is a task the operator starts, not a side effect of arming.** The block went out whenever a
+  controller was connected, which meant a pod that restarted at 03:00 began writing a cell nobody was watching,
+  and an operator commissioning a PLC had no way to fill its view without also letting the arm move. The two are
+  now separate switches: `POST /robot/stream` (`streaming` in `GET /robot`, *start/pause stream* in the panel)
+  decides whether frames are written at all and starts **paused** after every restart (`ROBOT_STREAM=1` for an
+  unattended line), while `POST /robot/arm` still decides whether the arm may act. `skipped_not_streaming`
+  separates "nothing is arriving" from "nothing is being sent". The panel also gained a **host/port field**, so
+  a controller on a subnet discovery cannot sweep (`ROBOT_DISCOVERY_HOSTS`) is reachable without editing a
+  chart. The e2e script turns the stream on for its publication checks and pauses it in `finally`, so a run
+  never leaves a deployment streaming.
 * ✅ **Object-storage backend: replaced MinIO with RustFS.** `minio/minio` and `minio/mc` no longer resolve on
   Docker Hub or Quay (verified with `docker manifest inspect`; `alpine`/`redis`/`postgres`/`rabbitmq`/
   `rustfs/rustfs` all resolve, so it is the upstream repository, not the network), and MinIO is AGPL-3.0, which

@@ -51,15 +51,23 @@ of silence, which is what makes the browser raise `onerror` and the console retr
 
 **The robot panel answers "is anything arriving on the bus".** It appears only when the
 deployment has a robot configured (`/status` carries a `robot` section with `enabled`), sits
-under the task panel, and shows the two facts an operator needs before trusting the link -
-armed, and connected - plus the skip/refusal counters and the last command with its reason.
-The three acts are discover, select and arm; **arm is never automatic** and does not survive a
+under the task panel, and shows the facts an operator needs before trusting the link -
+connected, streaming, armed - plus the publication and skip/refusal counters and the last
+command with its reason.
+
+The panel has **two switches that answer different questions**. *Start/pause stream* decides
+whether the tracked objects of every frame are written to the controller at all; it starts
+paused after every restart, and it is the switch to use while commissioning a PLC, because the
+controller gets the cell's contents without the arm being allowed to act on them. *Arm/disarm*
+decides whether the arm may move on a detection; it is never automatic, and does not survive a
 restart, because a service that re-arms itself after a crash is a service that can move
-machinery without anyone present. "Test move" writes one synthetic target through the same
-bridge the pipeline uses and reads the registers back, which is the shortest honest answer to
-whether the controller is really there. The panel is read from the same `/status` poll as the
-liveness badge, so it cannot claim a link is up while the service is down. See
-`doc/robot-integration.md`.
+machinery without anyone present. The rest of the acts are discover, select, and a manual
+**host/port** field for a controller that discovery cannot find - discovery only sweeps the
+hosts the deployment was configured with, so a PLC on another subnet is typed in. "Test move"
+writes one synthetic target through the same bridge the pipeline uses and reads the registers
+back, which is the shortest honest answer to whether the controller is really there. The panel
+is read from the same `/status` poll as the liveness badge, so it cannot claim a link is up
+while the service is down. See `doc/robot-integration.md`.
 
 **The geometry block in that panel is what makes the millimetres true.** Two numbers - the
 camera height above the floor and its horizontal field of view - are all a top-down cell needs

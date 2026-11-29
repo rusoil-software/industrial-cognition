@@ -77,6 +77,9 @@ createApp({
     const robotBusy = ref(false);
     const robotMessage = ref("");
     const robotMessageKind = ref("ok");
+    // Manual target entry: discovery only sweeps the hosts this deployment knows,
+    // so a controller on another subnet is typed in.
+    const targetForm = ref({ host: "", port: 502 });
     // The camera geometry: what the projection uses to turn pixels into millimetres.
     // `geometryForm` is the editable copy, `geometryDirty` stops the poll from
     // overwriting a number the operator is in the middle of typing.
@@ -325,6 +328,14 @@ createApp({
         // The robot panel reads from the same poll: the link state, the counters and the
         // last command are all properties of the service process, not of this page.
         robot.value = body.robot || null;
+        // Seed the manual-entry fields with whatever the bridge is actually pointed
+        // at, but never overwrite a half-typed address.
+        if (robot.value && !targetForm.value.host) {
+          targetForm.value = {
+            host: robot.value.target.host || "",
+            port: robot.value.target.port || 502,
+          };
+        }
       } catch (error) {
         liveState.value = "offline";
         frameAge.value = null;
@@ -417,6 +428,54 @@ createApp({
       }
     }
 
+    async function toggleStream() {
+      if (!robot.value) return;
+      robotBusy.value = true;
+      try {
+        const body = await api("/robot/stream", {
+          method: "POST",
+          body: JSON.stringify({ enabled: !robot.value.streaming }),
+        });
+        robot.value = body;
+        robotFlash(
+          body.streaming
+            ? "streaming: every tracked frame is being published"
+            : "stream paused: the controller is still connected"
+        );
+      } catch (error) {
+        robotFlash(error.message, "error");
+      } finally {
+        robotBusy.value = false;
+      }
+    }
+
+    async function connectRobot() {
+      const host = (targetForm.value.host || "").trim();
+      if (!host) {
+        robotFlash("enter the controller's address first", "error");
+        return;
+      }
+      robotBusy.value = true;
+      try {
+        robot.value = await api("/robot/target", {
+          method: "POST",
+          body: JSON.stringify({
+            host,
+            port: targetForm.value.port || 502,
+            unit_id: 1,
+          }),
+        });
+        robotFlash(`target ${host}:${targetForm.value.port || 502}`);
+      } catch (error) {
+        // 503 carries the reason the controller did not answer; show it verbatim
+        // rather than a generic failure, because the address is the operand.
+        robotFlash(error.message, "error");
+        await refreshRobot();
+      } finally {
+        robotBusy.value = false;
+      }
+    }
+
     async function discoverRobot() {
       robotBusy.value = true;
       try {
@@ -446,6 +505,7 @@ createApp({
           }),
         });
         robotFlash(`target ${device.host}:${device.port} (${device.kind})`);
+        targetForm.value = { host: device.host, port: device.port };
       } catch (error) {
         robotFlash(error.message, "error");
         await refreshRobot();
@@ -824,6 +884,7 @@ createApp({
       robotBusy,
       robotMessage,
       robotMessageKind,
+      targetForm,
       cameraGeometry,
       geometryForm,
       geometryBusy,
@@ -832,6 +893,8 @@ createApp({
       saveGeometry,
       refreshRobot,
       toggleArm,
+      toggleStream,
+      connectRobot,
       discoverRobot,
       selectRobot,
       testRobot,

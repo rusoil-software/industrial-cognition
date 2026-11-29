@@ -187,8 +187,12 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   `2·H·tan(θ/2)`); the operator sets height and field of view in the console and it is stored in
   `system_metadata`, so a chart value never overrides a measured cell. The pre-v2 `3000 mm` constant is now the
   default's near-neighbour (2887 mm at 2.5 m / 60°), which is why old calibrations still work.
-- **The block publishes while disarmed.** Arming gates motion, not publication; `ROBOT_BLOCK_PUBLISH=0` is the
-  switch if a deployment must stay silent on the bus.
+- **Publication and motion have separate switches** (2026-11-29). `POST /robot/stream` turns the frame
+  publication on and off; `POST /robot/arm` decides whether the arm may act. Both are runtime state that a
+  restart clears, both default off, and neither implies the other — streaming with the link disarmed is the
+  commissioning state, arming with the stream paused means the arm acts on data the controller never saw.
+  `ROBOT_STREAM=1` starts the stream on for an unattended line; `skipped_not_streaming` in `GET /robot` counts
+  the frames dropped while paused, so "nothing arriving" can be told apart from "nothing sent".
 
 ## Object storage is RustFS, one pod, one drive (2026-11-29)
 

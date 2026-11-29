@@ -361,11 +361,23 @@ For more examples, please refer to the [Documentation](https://github.com/rusoil
 
 ### Reading what the system publishes to Modbus
 
-When the robot link is armed, every detected object is published as a **block of
-holding registers** starting at `40100`: an 8-register header, then up to 8 records of
-8 registers each from `40110`, then a trigger at `40199` written last. The full
-contract — field by field, with the CRC-free framing notes and the class table — is
+Every tracked object is published as a **block of holding registers** starting at
+`40100`: an 8-register header, then up to 8 records of 8 registers each from `40110`,
+then a trigger at `40199` written last. The full contract — field by field, with the
+CRC-free framing notes and the class table — is
 [`doc/modbus-block.md`](doc/modbus-block.md). This is the short version.
+
+Two switches decide whether anything moves at all, and they are independent:
+
+* **Start/pause stream** (the robot panel, or `POST /robot/stream`) — whether frames are
+  written to the controller. It starts **paused** after every restart. Start it when the
+  controller is discovered or selected.
+* **Arm/disarm** (`POST /robot/arm`) — whether the arm may act on a detection. It is
+  never automatic and never survives a restart.
+
+So a commissioning engineer can fill the PLC's view of the cell without letting the arm
+move, and a controller on another subnet can be reached by typing its host and port
+into the panel when discovery (which only sweeps the configured hosts) cannot find it.
 
 The header says *which* frame the block describes, so a reader never has to trust the
 records alone:

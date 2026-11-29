@@ -67,6 +67,26 @@ all four hold:
 `ROBOT_DRY_RUN=1` keeps all four gates and everything up to the write, then reports what
 *would* have been written. It exists so a site can validate the mapping before arming.
 
+### The answer stream has its own switch
+
+The four gates above govern **motion**. The publication block (`doc/modbus-block.md`) is the
+*answer stream* — what the controller needs in order to decide anything at all — so it has a
+separate switch: `POST /robot/stream` (`{"enabled": true|false}`), reported as `streaming` in
+`GET /robot` and in the console's robot panel.
+
+- **Default off**, and a restart leaves it off, for the same reason arming is not persisted: a
+  pod that comes back at 03:00 must not start writing to a bus nobody is watching. A site that
+  wants the stream from boot sets `ROBOT_STREAM=1`.
+- **Independent of arming** in both directions. Streaming with the link disarmed is the normal
+  commissioning state (the PLC sees the cell, the arm does nothing); arming with the stream
+  paused means the arm reacts to detections the controller never saw, which is how a robot and
+  a PLC end up disagreeing about what is in front of them.
+- **Failures do not switch it off.** A controller that stops answering leaves `streaming` true,
+  so the panel shows a stream that is on and a link that is down, instead of quietly turning
+  the operator's decision into a different one.
+- `skipped_not_streaming` counts the frames dropped because the switch was off, so "nothing is
+  arriving" can be told apart from "nothing is being sent".
+
 **What counts as the part** is `RobotMapping.allowed_types` (default `("metal_sheet",)`), and
 the comparison folds spelling: `metal_sheet`, `metal sheet` and `Metal-Sheet` are the same
 type (`normalise_object_type()`). The label comes from a prompt an operator typed, so an exact
@@ -153,20 +173,22 @@ integer, so a stale injection cannot take it down again.
 
 ```json
 {
-  "enabled": true, "armed": true, "dry_run": false,
+  "enabled": true, "armed": true, "streaming": true, "dry_run": false,
   "link": {"transport": "tcp modbus-sim:502", "connected": true, "simulated": false,
            "last_error": null, "in_backoff": false},
-  "counters": {"sent": 12, "refused": 3, "failed": 1, "skipped_duplicate": 480},
+  "counters": {"sent": 12, "refused": 3, "failed": 1, "skipped_duplicate": 480,
+               "published": 214, "skipped_not_streaming": 0},
   "last": {"at": "...", "reason": "OK", "command": {"x_mm": 1650.0, "y_mm": 990.0,
            "x_units": 16500, "y_units": 9900, "objective": "metal_sheet"}},
   "mapping": {...}, "target": {"host": "modbus-sim", "port": 502, "unit_id": 1}
 }
 ```
 
-The console panel shows the link, the counters, the last command and the last refusal, and
-offers the three acts an operator actually performs: discover, select, arm. A "send test
-move" button writes one synthetic target and reads the registers back, which is the shortest
-honest answer to "is anything arriving on the bus?".
+The console panel shows the link, the stream switch, the counters, the last command and the
+last refusal, and offers the acts an operator actually performs: discover, select (or type an
+address and port when the controller is not on a host this deployment sweeps), start/pause the
+stream, arm/disarm. A "send test move" button writes one synthetic target and reads the
+registers back, which is the shortest honest answer to "is anything arriving on the bus?".
 
 ## 8. Verification
 
@@ -174,7 +196,7 @@ honest answer to "is anything arriving on the bus?".
 | --- | --- |
 | Bytes reach a socket and come back | `tests/robot/test_simulator.py` (in-process server, FC03/06/16, exceptions, MBAP transaction ids) |
 | The pipeline calls the bridge | `tests/robot/test_bridge.py` (gates, dedupe, refusal typing, circuit breaker) |
-| The API exposes and controls it | `tests/api/test_robot_routes.py` (discover/arm/target/test over HTTP) |
+| The API exposes and controls it | `tests/api/test_robot_routes.py` (discover/arm/stream/target/test over HTTP) |
 | The live deployment writes to the simulator | `scripts/e2e_pipeline.py` check `robot modbus write`, which arms the link, sends a test move and reads the registers back through the API |
 | Not proven | timing and termination on a real RS-485 bus; the real controller's register map and units; whether 40001 means reference 0 or address 40001 on that controller (see `robot-interface.md`) |
 

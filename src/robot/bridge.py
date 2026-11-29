@@ -122,6 +122,8 @@ class _Counters:
     skipped_unarmed: int = 0
     skipped_duplicate: int = 0
     skipped_backoff: int = 0
+    #: Frames dropped because the operator has the publication stream switched off.
+    skipped_not_streaming: int = 0
     #: Frames whose publication block was written, armed or not.
     published: int = 0
     #: Objects that did not fit `ROBOT_BLOCK_SLOTS` in the frame just published.
@@ -136,6 +138,7 @@ class _Counters:
             "skipped_unarmed": self.skipped_unarmed,
             "skipped_duplicate": self.skipped_duplicate,
             "skipped_backoff": self.skipped_backoff,
+            "skipped_not_streaming": self.skipped_not_streaming,
             "published": self.published,
             "skipped_capacity": self.skipped_capacity,
         }
@@ -216,6 +219,7 @@ class RobotBridge:
         geometry: Optional[CameraGeometry] = None,
         layout: Optional[BlockLayout] = None,
         publish_block: Optional[bool] = None,
+        streaming: Optional[bool] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._enabled = _truthy(os.getenv("ROBOT_ENABLED")) if enabled is None else bool(enabled)
@@ -275,6 +279,15 @@ class RobotBridge:
         self._geometry = geometry or DEFAULT_GEOMETRY
         self._sequence = 0
         self._last_published_at = 0.0
+
+        # Whether frames are offered to the controller at all. Runtime state, like
+        # `armed`: an operator switches the stream on once a controller is selected
+        # and off when it is not, and a restart never resumes writing on its own.
+        # `ROBOT_STREAM=1` starts it on, for an unattended line whose controller is
+        # expected to be there from boot.
+        self._streaming = (
+            _truthy(os.getenv("ROBOT_STREAM", "0")) if streaming is None else bool(streaming)
+        )
 
         if service is not None:
             self._manager = RobotCommandManager(service, self._mapping, dry_run=self._dry_run)
@@ -381,6 +394,26 @@ class RobotBridge:
             self._consecutive_failures = 0
             self._backoff_until = 0.0
         return self._connect()
+
+    @property
+    def streaming(self) -> bool:
+        """True while frames are being written to the controller."""
+        with self._lock:
+            return self._streaming
+
+    def set_streaming(self, streaming: bool) -> bool:
+        """Switch the publication stream on or off. Returns the state afterwards.
+
+        Separate from `set_armed` on purpose. Arming decides whether the *arm* may
+        move on a detection; streaming decides whether the controller hears about
+        detections at all. A cell can be watched without being armed (an operator
+        commissioning the PLC), and arming without streaming would move the arm on
+        data the controller never saw.
+        """
+        with self._lock:
+            self._streaming = bool(streaming)
+        logger.info("robot publication stream %s", "on" if streaming else "off")
+        return self.streaming
 
     # -- the publication block ---------------------------------------------
     @property
@@ -530,13 +563,21 @@ class RobotBridge:
         # The answer stream goes out whether or not the arm is armed: arming governs
         # motion, the block is what the PLC reads to know what is in the cell.
         published: Optional[dict[str, Any]] = None
-        if self._publish_block:
-            if self._min_interval > 0 and (now - self._last_published_at) < self._min_interval:
-                with self._lock:
-                    self._counters.skipped_duplicate += 1
-                published = {"written": False, "reason": "THROTTLED"}
-            else:
-                published = self._publish(payload, now)
+        if not self._publish_block:
+            published = None
+        elif not self.streaming:
+            # The operator owns the switch: a controller that is selected but not
+            # streaming is one the PLC can poll for status without the cell's
+            # contents arriving under it.
+            with self._lock:
+                self._counters.skipped_not_streaming += 1
+            published = {"written": False, "reason": "NOT_STREAMING"}
+        elif self._min_interval > 0 and (now - self._last_published_at) < self._min_interval:
+            with self._lock:
+                self._counters.skipped_duplicate += 1
+            published = {"written": False, "reason": "THROTTLED"}
+        else:
+            published = self._publish(payload, now)
 
         if not self.armed:
             with self._lock:
@@ -820,6 +861,7 @@ class RobotBridge:
             counters = self._counters.to_dict()
             last = dict(self._last) if self._last else None
             armed = self._armed
+            streaming = self._streaming
             in_backoff = self._clock() < self._backoff_until
             target = self._target
             geometry = self._geometry
@@ -838,6 +880,7 @@ class RobotBridge:
         return {
             "enabled": self._enabled,
             "armed": armed,
+            "streaming": streaming,
             "dry_run": self._dry_run,
             "target": target.to_dict(),
             "link": link,

@@ -76,6 +76,16 @@ class ArmRequest(BaseModel):
     armed: bool
 
 
+class StreamRequest(BaseModel):
+    """Switch the publication stream on or off.
+
+    Independent of arming: this decides whether the controller hears about frames at
+    all, while ``/robot/arm`` decides whether the arm may act on them.
+    """
+
+    enabled: bool
+
+
 class TestMoveRequest(BaseModel):
     """A synthetic target, in normalised frame coordinates."""
 
@@ -130,6 +140,13 @@ def robot_arm(body: ArmRequest) -> dict:
     """Arm or disarm the link. A service restart disarms it."""
     armed = runtime.robot_set_armed(body.armed)
     return {**runtime.robot_status(), "armed": armed}
+
+
+@router.post("/stream")
+def robot_stream(body: StreamRequest) -> dict:
+    """Switch the live publication stream on or off. A restart leaves it off."""
+    streaming = runtime.robot_set_streaming(body.enabled)
+    return {**runtime.robot_status(), "streaming": streaming}
 
 
 @router.post("/test")

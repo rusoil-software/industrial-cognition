@@ -85,6 +85,11 @@ code { font-size: 12px; color: var(--muted); }
 .robot-geometry { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
 .robot-geometry label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .robot-geometry input { width: 96px; }
+/* Manual controller entry: discovery cannot sweep a subnet, so the address is typed. */
+.robot-target { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
+.robot-target label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.robot-target input { width: 128px; }
+.robot-target input[type="number"] { width: 84px; }
 
 @media (max-width: 1100px) {
   .robot-panel { grid-column: 1; grid-row: auto; }
