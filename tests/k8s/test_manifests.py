@@ -688,3 +688,21 @@ def test_the_build_context_allows_the_artifact_for_the_worker_only() -> None:
     # Compiled engines stay out even though the graph does not: an engine is keyed to
     # one (GPU, driver, TensorRT) triple.
     assert "*.engine" in worker_lines
+
+def test_the_api_redirects_a_token_login_to_the_console_container() -> None:
+    """A token login must not land on the API's static `/ui/` mount.
+
+    The console runs in its own container and nginx serves it at `/`, proxying only
+    the API prefixes. A redirect to `/ui/` would therefore 404 in the deployment
+    while working in the single-image fallback, which is exactly the kind of split
+    nobody tests by hand.
+    """
+    documents = list(
+        yaml.safe_load_all(
+            (repo_root() / "k8s" / "base" / "deployment-api.yaml").read_text(encoding="utf-8")
+        )
+    )
+    deployment = next(doc for doc in documents if doc and doc.get("kind") == "Deployment")
+    env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+    redirect = {entry["name"]: entry.get("value") for entry in env}
+    assert redirect.get("LOGIN_REDIRECT") == "/"

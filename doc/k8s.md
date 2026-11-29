@@ -985,3 +985,23 @@ cert-manager's images and apply its release manifest from a local copy.
 * **A secrets manager.** `secrets.env` is generated per checkout and git-ignored, which is
   adequate for one cluster. Vault or OpenBao becomes worthwhile when several environments share
   credentials and rotation has to be auditable.
+
+### The console (`console`)
+
+`deployment-console.yaml` deploys the third image: nginx serving `ui/` and proxying
+the API path list, as described in `doc/operator-console.md`. The Service maps
+80 -> 8080 because the image runs as the unprivileged `nginx` user (uid 101) and
+cannot bind a privileged port; the root filesystem is read-only with emptyDir
+mounts for `/var/cache/nginx`, `/run` and `/tmp`.
+
+Rebuild it on its own when only the frontend changed:
+
+```bash
+docker build -f ui/Dockerfile -t industrial-cognition/ui:dev .
+minikube image load industrial-cognition/ui:dev
+kubectl -n cogni-ns rollout restart deploy/console
+```
+
+`install.ps1` and `k8s/scripts/build-images.sh` build and load all three images, and
+both restart `console` alongside `api`/`vision`/`camera`/`robot` so a rebuilt tag is
+actually served.

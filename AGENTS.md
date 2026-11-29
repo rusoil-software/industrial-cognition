@@ -251,3 +251,17 @@ worker image carries `/app/models/owl2_model.onnx` and `/app/models/text_queries
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.
 - Reports belong with their evidence (`notebooks/REPORT.md` next to the CSVs and grids).
 - Do not commit: `.venv/**`, `weights/`, `reports/*.json`, `sample_data/` (see `.gitignore`).
+
+## The console is its own container (2026-11-29)
+
+- `ui/Dockerfile` (nginx) + `k8s/base/deployment-console.yaml`; Service `console`
+  maps 80 -> 8080 because nginx runs unprivileged. `console.ps1` forwards it.
+- `ui/nginx.conf` proxies the API path list on the same origin. Keep it in step with
+  the routers: an unlisted path silently returns index.html (a JSON parse error in
+  the browser rather than a 404).
+- Two proxy details are load-bearing: `proxy_buffering off` (MJPEG) and the literal
+  upstream `api:80` -- the Service port, not the container's 8000. A variable
+  upstream resolves without the pod's search domains and 502s every proxied path.
+- The dashboard is a `100dvh` grid; only the rail may scroll. Breakpoints live at the
+  end of `ui/styles.css`; verify layout changes with headless Edge screenshots at
+  2560x1080 / 1920x1080 / 1280x1024 / 1024x768 / 390x844 rather than by eye.

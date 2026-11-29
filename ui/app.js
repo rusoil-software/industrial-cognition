@@ -46,6 +46,11 @@ createApp({
     const applied = ref([]);
     const detections = ref([]);
     const history = ref([]);
+    // Which overlay is open: null, "task", "robot" or "results". Setup that an
+    // operator touches once (the task editor, the controller address, the camera
+    // geometry) lives behind one of these so the dashboard stays one screen; the
+    // read-only state it configures stays on the panel.
+    const modal = ref(null);
     const timings = ref(null);
     const lastFrameNumber = ref("-");
     const wsConnected = ref(false);
@@ -604,6 +609,22 @@ createApp({
       queries.value.push({ label: "", threshold: 0.25 });
     }
 
+    function openModal(name) {
+      modal.value = name;
+    }
+
+    function closeModal() {
+      modal.value = null;
+    }
+
+    // Escape closes whatever is open. Bound once in onMounted and removed again on
+    // unmount, because the console is opened and closed by operators all shift.
+    function onKeydown(event) {
+      if (event.key === "Escape" && modal.value) {
+        closeModal();
+      }
+    }
+
     function startStream() {
       streamError.value = "";
       streaming.value = true;
@@ -839,10 +860,12 @@ createApp({
       pollHealth();
       healthTimer = window.setInterval(pollHealth, 2000);
       window.addEventListener("resize", resizeOverlay);
+      window.addEventListener("keydown", onKeydown);
     });
 
     onBeforeUnmount(() => {
       window.removeEventListener("resize", resizeOverlay);
+      window.removeEventListener("keydown", onKeydown);
       window.clearInterval(healthTimer);
       window.clearTimeout(retryTimer);
       if (socket) socket.close();
@@ -904,6 +927,9 @@ createApp({
       applied,
       detections,
       history,
+      modal,
+      openModal,
+      closeModal,
       timings,
       lastFrameNumber,
       wsConnected,

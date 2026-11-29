@@ -622,3 +622,20 @@ non-dict payload and records it as a failure with the exception's type and messa
 runner guards dispatch and collection separately so an unexpected error costs one frame instead
 of the loop. `loop_errors` is exposed in `/status`, so "running but degrading" is visible.
 Two regression tests cover the exception object and an arbitrary string result.
+
+### The console is a container, and it fits one screen (2026-11-29)
+
+Done: the Operator Console moved into its own image (`ui/Dockerfile`, nginx 1.27-alpine)
+served by Deployment/Service `console`; `ui/nginx.conf` proxies the API path list on the
+same origin so the session cookie and the WebSocket work without CORS; `install.ps1` and
+`k8s/scripts/build-images.sh` build, load and restart it, and `console.ps1` forwards
+`svc/console`.
+
+The dashboard is now a `100dvh` grid with one scrolling region (the rail): at 1280x1024 and
+above the whole console -- cognition task, robot link, controller, counters, camera geometry,
+last command -- is visible without scrolling, and the wide/ultrawide breakpoint splits the
+rail into two columns beside the video. Verified with headless Edge at 2560x1080, 1920x1080,
+1440x900, 1280x1024, 1024x768, 768x1024 and 390x844; tablet and mobile scroll by design.
+Live checks through the proxy: `/` 200, `/health` 200, `/metrics` 200, `/status` and `/robot`
+401 anonymously and 200 after login, `/cameras/main/stream` `multipart/x-mixed-replace` with
+the first bytes arriving immediately (buffering off works).

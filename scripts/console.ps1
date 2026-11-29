@@ -65,7 +65,10 @@
 param(
     [int]$Port = 8080,
     [string]$Namespace = "cogni-ns",
-    [string]$Service = "api",
+    # The console Service (nginx + ui/) is what an operator opens. The API is
+    # still reachable with `-Service api` for a curl session, and the port
+    # mapping below assumes 80 on the Service either way.
+    [string]$Service = "console",
     [string]$Overlay = "dev",
     [int]$MemoryMB = 10240,
     [int]$Cpus = 8,
@@ -350,7 +353,11 @@ if ($Port -ne $requested) {
     Write-Warn "port $requested is busy; using $Port instead"
 }
 $url = "http://127.0.0.1:$Port/auth/login?token=$([uri]::EscapeDataString($token))"
-$console = "http://127.0.0.1:$Port/ui/"
+# The console image serves the dashboard at "/" and proxies the API paths, so the
+# operator-facing URL has no path of its own. ("/ui/" was the API-mounted static
+# directory before the console became a container; forwarding svc/console to
+# 127.0.0.1:$Port/ui/ would 404 against nginx.)
+$console = "http://127.0.0.1:$Port/"
 
 Write-Step "forwarding $Namespace/$Service to 127.0.0.1:$Port"
 $logOut = Join-Path ([IO.Path]::GetTempPath()) "cogni-portforward.out"

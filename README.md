@@ -497,3 +497,23 @@ Project Link: [Industrial Cognition](https://github.com/rusoil-software/industri
 [linkedin-url]: https://www.linkedin.com/in/konstantine-ustyuzhanin-544551131/
 [product-screenshot]: images/screenshot.png
 [product-architecture]: images/achitecture.png
+
+### The Operator Console container
+
+The console is a separate image (`industrial-cognition/ui`, built from
+`ui/Dockerfile`): nginx serving the static frontend and proxying the API paths on
+one origin. `install.cmd` builds and loads all three images (`api`, `vision`, `ui`)
+and restarts the deployments so a rebuilt tag is actually served.
+
+Building it on its own after a frontend-only change:
+
+```powershell
+docker build -f ui/Dockerfile -t industrial-cognition/ui:dev .
+minikube image load industrial-cognition/ui:dev
+kubectl -n cogni-ns rollout restart deploy/console
+```
+
+`console.cmd` forwards `svc/console` (port 80) and opens the tokenised URL; the
+console reaches the API through the same origin, so no CORS or cookie configuration
+is involved. See `doc/operator-console.md` for the responsive behaviour and
+`doc/k8s.md` for the manifest.

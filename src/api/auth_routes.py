@@ -150,7 +150,7 @@ def login_link(
         )
 
     _THROTTLE.record_success(_client_key(request))
-    response = RedirectResponse(url="/ui/", status_code=status.HTTP_303_SEE_OTHER)
+    response = RedirectResponse(url=settings.login_redirect, status_code=status.HTTP_303_SEE_OTHER)
     _set_session(response, settings)
     return response
 

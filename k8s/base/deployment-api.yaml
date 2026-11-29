@@ -90,6 +90,11 @@ spec:
             # Does this pod need capture running to be useful? 0 = serving role.
             - name: READY_REQUIRE_PIPELINE
               value: "0"
+            # A successful token login lands on the console. The console has its own
+            # container and nginx serves it at `/`; the API's static mount at `/ui/` is
+            # the single-image fallback and is not reachable through the console proxy.
+            - name: LOGIN_REDIRECT
+              value: "/"
             - name: AUTH_TOKEN
               valueFrom:
                 secretKeyRef: { name: industrial-cognition-secrets, key: AUTH_TOKEN }

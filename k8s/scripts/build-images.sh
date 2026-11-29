@@ -45,6 +45,7 @@ PUSH=0
 LOAD_MINIKUBE=0
 API_IMAGE="industrial-cognition/api"
 VISION_IMAGE="industrial-cognition/vision"
+CONSOLE_IMAGE="industrial-cognition/ui"
 
 usage() {
   cat <<'EOF'
@@ -82,6 +83,7 @@ prefix=""
 [[ -n "${REGISTRY}" ]] && prefix="${REGISTRY}/"
 api_ref="${prefix}${API_IMAGE}:${TAG}"
 vision_ref="${prefix}${VISION_IMAGE}:${TAG}"
+console_ref="${prefix}${CONSOLE_IMAGE}:${TAG}"
 
 log "Building ${api_ref} from src/api/Dockerfile"
 docker build \
@@ -116,6 +118,16 @@ docker build \
   --label "org.opencontainers.image.revision=$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
   "${REPO_ROOT}"
 
+# The console is a third image on purpose: nginx serving ui/ and proxying the
+# API paths. It builds in seconds and changes on its own cadence, so folding it
+# into the API image would make a stylesheet fix rebuild a 3.5 GB layer chain.
+log "Building ${console_ref} from ui/Dockerfile"
+docker build \
+  --file "${REPO_ROOT}/ui/Dockerfile" \
+  --tag "${console_ref}" \
+  --label "org.opencontainers.image.revision=$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
+  "${REPO_ROOT}"
+
 log "Verifying the worker entrypoint imports"
 if docker run --rm --entrypoint python "${vision_ref}" -c "import src.tasks.celery" >/dev/null 2>&1; then
   log "  src.tasks.celery imports cleanly"
@@ -133,6 +145,7 @@ if [[ "${PUSH}" -eq 1 ]]; then
   log "Pushing"
   docker push "${api_ref}"
   docker push "${vision_ref}"
+  docker push "${console_ref}"
 fi
 
 if [[ "${LOAD_MINIKUBE}" -eq 1 ]]; then
@@ -143,6 +156,7 @@ if [[ "${LOAD_MINIKUBE}" -eq 1 ]]; then
   log "Loading into minikube"
   minikube image load "${api_ref}"
   minikube image load "${vision_ref}"
+  minikube image load "${console_ref}"
   minikube image ls | grep -F 'industrial-cognition' || warn "images not visible in the node"
 fi
 
@@ -151,6 +165,7 @@ cat <<EOF
 Images prepared:
   ${api_ref}      (api, camera, robot)
   ${vision_ref}   (vision worker)
+  ${console_ref}  (operator console)
 
 Point the overlay at them:
   # k8s/overlays/dev/kustomization.yaml
@@ -160,5 +175,8 @@ Point the overlay at them:
       newTag: ${TAG}
     - name: industrial-cognition/vision
       newName: ${prefix}${VISION_IMAGE}
+      newTag: ${TAG}
+    - name: industrial-cognition/ui
+      newName: ${prefix}${CONSOLE_IMAGE}
       newTag: ${TAG}
 EOF

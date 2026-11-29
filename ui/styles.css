@@ -257,3 +257,412 @@ table.applied td { padding: 4px 2px; border-bottom: 1px solid #1a2438; }
 }
 .registry-form .field.inline.grow { flex: 1 1 240px; }
 .registry-form button { align-self: flex-end; }
+
+/* ---------------------------------------------------------------------------
+ * Dashboard shell.
+ *
+ * The console is a control surface, not a document: on an operator screen the
+ * page itself must not scroll. The app is a three-row grid (topbar, board,
+ * footer) that owns the viewport height; the board hands the leftover height to
+ * the video and to a rail whose own panels scroll inside their boxes. That way
+ * a table that grows from three rows to thirty costs the rows inside the rail,
+ * never the camera picture or the status pills.
+ *
+ * The breakpoints below are the shapes an operator actually meets: ultrawide
+ * (two panels beside the video), laptop/desktop (one rail), tablet (stage above
+ * a two-up rail), and phone (the one place vertical scrolling is expected).
+ * ------------------------------------------------------------------------- */
+#app {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.topbar { flex-wrap: wrap; row-gap: 6px; }
+.login-gate { overflow: auto; }
+
+.board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 23vw, 400px);
+  gap: 12px;
+  padding: 12px 16px;
+  min-height: 0;
+  overflow: hidden;
+  align-items: stretch;
+}
+
+/* Rows are pinned so the viewport keeps the flexible one when the registry
+   panel is toggled away: without the explicit placement the grid re-flows and
+   the video drops to an auto row. */
+.stage {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+}
+.stage-head { grid-row: 1; margin-bottom: 6px; }
+.registry { grid-row: 2; max-height: 30vh; overflow: auto; margin-bottom: 8px; }
+.viewport { grid-row: 3; min-height: 0; height: 100%; }
+.feed { max-height: 100%; max-width: 100%; }
+
+.rail {
+  display: grid;
+  grid-auto-rows: minmax(min-content, max-content);
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* The rail owns the placement now; the old "column 2" rule would push the
+   robot panel into a second rail column that only exists on ultrawide. */
+.rail .panel { grid-column: auto; grid-row: auto; min-height: 0; }
+
+.footer { padding: 0 16px 8px; font-size: 12px; }
+
+details.help { margin: 6px 0; font-size: 12px; color: var(--muted); }
+details.help summary { cursor: pointer; }
+details.help p { margin: 4px 0 0; }
+
+/* Ultrawide (3440x1440, 2560x1080): two panels beside the video instead of one
+   tall rail, which is the only way that width stops being empty margins. */
+@media (min-width: 1800px) {
+  .board { grid-template-columns: minmax(0, 1fr) 380px 380px; }
+  .rail {
+    grid-column: 2 / 4;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-content: start;
+  }
+}
+
+/* Short screens (1366x768, 1536x864 laptops in fullscreen): trim the chrome
+   before letting anything scroll. */
+@media (max-height: 820px) {
+  .board { padding: 8px 12px; gap: 8px; }
+  .panel { padding: 10px; }
+  .topbar { padding: 6px 12px; }
+  .footer { display: none; }
+  .registry { max-height: 26vh; }
+}
+
+/* Tablet landscape and small laptops: the picture takes the top band, the two
+   panels share the bottom one. */
+@media (max-width: 1099px) {
+  #app { grid-template-rows: auto minmax(0, 1fr); }
+  .board { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 58%) minmax(0, 1fr); }
+  .rail { grid-column: 1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; }
+  .footer { display: none; }
+}
+
+/* Tablet portrait and phones: the one layout where the page scrolls, because
+   there is no honest way to fit a video and two panels into 768x1024 without
+   shrinking both to unreadable. The live picture stays above the fold. */
+@media (max-width: 899px) {
+  #app { height: auto; min-height: 100dvh; overflow: visible; }
+  .board { grid-template-rows: auto auto; overflow: visible; }
+  .stage { grid-template-rows: auto auto auto; }
+  .viewport { height: 46vh; min-height: 220px; }
+  .rail { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+}
+
+@media (max-width: 599px) {
+  .board { padding: 8px; gap: 8px; }
+  .viewport { height: 38vh; }
+  .pill { font-size: 11px; padding: 2px 6px; }
+}
+
+/* ---- Rail compaction ------------------------------------------------------
+   The rail is the only region that can overflow: the stage below it is a video
+   that just scales. At 1280x1024 the old spacing pushed the camera-geometry
+   fields and the last command below the fold, so an operator had to scroll a
+   panel to read a counter. These rules buy back roughly 90 px of height and
+   remove the horizontal scrollbar the wide transport string produced. */
+.rail {
+  overflow-x: hidden;
+}
+
+.rail .panel {
+  padding: 14px 16px;
+}
+
+.rail h3 {
+  margin: 12px 0 6px;
+}
+
+.rail .applied th,
+.rail .applied td {
+  padding: 3px 0;
+}
+
+.robot-transport,
+.robot-last {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Six counter rows cost 6 lines. Paired into two columns they cost three, which
+   is the difference between fitting a 1024-tall screen and not. */
+@media (max-width: 1499px) {
+  .counters thead {
+    display: none;
+  }
+
+  .counters tbody {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+
+  .counters tr {
+    display: contents;
+  }
+
+  .counters th {
+    text-align: left;
+    font-weight: 500;
+  }
+
+  .counters td {
+    text-align: right;
+    padding-right: 8px;
+  }
+}/* ---- Rail sizing ----------------------------------------------------------
+   A flex row whose children are <input> will overflow its column: an input has a
+   min-content width of ~170 px, so `host` and `port` together were wider than the
+   rail and clipped the connect button. Everything in these rows may shrink. */
+.robot-target,
+.robot-geometry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.robot-target label,
+.robot-geometry label {
+  flex: 1 1 84px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.robot-target input,
+.robot-geometry input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.robot-target button,
+.robot-geometry button {
+  flex: 0 0 auto;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rail .help {
+  margin: 4px 0 8px;
+}
+
+.counters td:last-child {
+  padding-right: 0;
+}
+
+/* 1024-tall screens are the common operator panel: drop the caption strip and
+   the panel padding that is pure decoration there. */
+@media (max-height: 1100px) {
+  .footer {
+    display: none;
+  }
+
+  .rail .panel {
+    padding: 12px 14px;
+  }
+
+  .rail h3 {
+    margin: 10px 0 5px;
+  }
+}/* The rail scrolls, and its scrollbar was overlaying the last ~15 px of every
+   row: values appeared as "7" instead of "72" and the connect button lost its
+   right edge. Reserving the gutter keeps the content box honest, and the
+   children are told to stay inside it. */
+.rail {
+  scrollbar-gutter: stable;
+}
+
+.rail .panel,
+.rail .panel > *,
+.rail table {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* Auto layout, not fixed: a fixed table with percentage columns squeezed the
+   values ("46" wrapped out of a 10% column) and clipped them at the rail edge.
+   Letting the browser size the columns and forbidding labels from wrapping
+   keeps every number inside the panel. */
+.counters {
+  width: 100%;
+}
+
+.counters th {
+  white-space: nowrap;
+}/* On a 1024-tall screen the four collapsible hints cost about 96 px of the rail,
+   which is the difference between the camera-geometry fields being visible and
+   being one scroll away. The hints stay on taller screens; the controls win on
+   short ones. */
+@media (max-height: 1050px) {
+  .rail .help {
+    display: none;
+  }
+
+  .rail h3 {
+    margin: 8px 0 4px;
+  }
+
+  .rail .applied th,
+  .rail .applied td {
+    padding: 2px 0;
+  }
+}
+/* ------------------------------------------------------------------------- */
+/* Setup lives behind an overlay so the dashboard stays a single screen.      */
+/* The panels keep the read-only state (applied task, newest result, link     */
+/* flags, counters); everything an operator changes once opens on top.        */
+/* ------------------------------------------------------------------------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 10, 20, 0.68);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 94vw);
+  max-height: min(86dvh, 940px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+
+.modal-wide {
+  width: min(940px, 96vw);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal-body {
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-body h3 {
+  margin: 6px 0 2px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.modal-body .queries {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modal-body .query {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 36px;
+  gap: 8px;
+}
+
+.modal-body .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.modal-body-wide table {
+  width: 100%;
+}
+
+/* The link that opens the full list sits beside the heading, so the panel can
+   show exactly one row without hiding the fact that more exist. */
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link:hover {
+  color: var(--text);
+}
+
+@media (max-width: 599px) {
+  .modal {
+    width: 96vw;
+    max-height: 90dvh;
+  }
+
+  .modal-body .query {
+    grid-template-columns: minmax(0, 1fr) 76px 32px;
+  }
+}
+/* Discovery belongs with the address form: its only output is the device list that
+   lives in the same dialog, so the row sits under the host/port pair. */
+.robot-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.robot-actions .muted {
+  font-size: 11px;
+  line-height: 1.35;
+}

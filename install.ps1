@@ -202,6 +202,10 @@ Ok "cluster ready"
 # cached, unchanged build visible instead of silently pretending to rebuild.
 $apiImage = "industrial-cognition/api:$Tag"
 $visionImage = "industrial-cognition/vision:$Tag"
+# The console is its own image (nginx + ui/): a stylesheet change should not
+# rebuild the 3.5 GB worker, and a static console keeps answering while the API
+# pod crash-loops - which is exactly when an operator needs it.
+$consoleImage = "industrial-cognition/ui:$Tag"
 
 if (-not $SkipBuild) {
     Step "building images"
@@ -252,11 +256,14 @@ if (-not $SkipBuild) {
     Invoke-Checked "vision image build" {
         docker build @cacheFlags --build-arg "VISION_TORCH=$visionTorch" --build-arg "VISION_GPU=$visionGpu" --build-arg "VISION_TRT=$visionTrt" --build-arg "VISION_MODEL=$visionModel" -f src/vision/Dockerfile.worker -t $visionImage .
     }
+    Invoke-Checked "console image build" {
+        docker build @cacheFlags -f ui/Dockerfile -t $consoleImage .
+    }
 } else {
     Step "images (-SkipBuild: reusing what is already in the Docker daemon)"
 }
 
-foreach ($image in @($apiImage, $visionImage)) {
+foreach ($image in @($apiImage, $visionImage, $consoleImage)) {
     $identity = (docker image inspect $image --format '{{.Id}} {{.Created}}' 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $identity) {
         Fail "$image is not in the local Docker daemon." @"
@@ -276,6 +283,7 @@ Step "loading images into the node"
 # daemon and loaded explicitly.
 Invoke-Checked "load api image" { minikube image load $apiImage }
 Invoke-Checked "load vision image" { minikube image load $visionImage }
+Invoke-Checked "load console image" { minikube image load $consoleImage }
 Ok "loaded"
 
 # --------------------------------------------------------------------------- #
@@ -346,7 +354,7 @@ Step "restarting the workloads onto the new images"
 # builds and loads an image that nothing ever runs, which is exactly the "it says it
 # rebuilt, but the service is still the old build" report.
 $restarted = @()
-foreach ($workload in @("api", "vision", "camera", "robot")) {
+foreach ($workload in @("api", "vision", "camera", "robot", "console")) {
     $existing = (kubectl -n $Namespace get deploy $workload --ignore-not-found -o name 2>$null)
     if ($existing) {
         Invoke-Checked "restart $workload" { kubectl -n $Namespace rollout restart "deploy/$workload" }
@@ -354,7 +362,7 @@ foreach ($workload in @("api", "vision", "camera", "robot")) {
     }
 }
 if ($restarted.Count -eq 0) {
-    Warn "no api/vision/camera/robot Deployment was found to restart"
+    Warn "no api/vision/camera/robot/console Deployment was found to restart"
 } else {
     Ok ("restarted: " + ($restarted -join ", "))
 }
@@ -367,6 +375,12 @@ $visionWorkload = (kubectl -n $Namespace get deploy vision --ignore-not-found -o
 if ($visionWorkload) {
     Invoke-Checked "vision rollout" {
         kubectl -n $Namespace rollout status deploy/vision --timeout=420s
+    }
+}
+$consoleWorkload = (kubectl -n $Namespace get deploy console --ignore-not-found -o name 2>$null)
+if ($consoleWorkload) {
+    Invoke-Checked "console rollout" {
+        kubectl -n $Namespace rollout status deploy/console --timeout=120s
     }
 }
 

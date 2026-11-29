@@ -52,6 +52,7 @@ resources:
   - deployment-redis-exporter.yaml
   - statefulset-minio.yaml
   - deployment-api.yaml
+  - deployment-console.yaml
   - deployment-camera.yaml
   - deployment-vision.yaml
   - deployment-robot.yaml
@@ -86,4 +87,6 @@ images:
   - name: industrial-cognition/api
     newTag: latest
   - name: industrial-cognition/vision
+    newTag: latest
+  - name: industrial-cognition/ui
     newTag: latest

@@ -69,7 +69,7 @@
         </div>
       </section>
 
-      <main class="layout" v-if="authenticated">
+      <main class="board" v-if="authenticated">
         <section class="stage">
           <div class="stage-head">
             <label class="field inline">
@@ -216,33 +216,12 @@
           </div>
         </section>
 
-        <aside class="panel">
+        <div class="rail">
+        <aside class="panel task-panel">
           <h2>Cognition task</h2>
-          <p class="muted">
-            One query per object. Each has its own confidence threshold: keep actuation strict and
-            safety-relevant classes loose.
-          </p>
-
-          <div class="queries">
-            <div class="query" v-for="(query, index) in queries" :key="index">
-              <input v-model="query.label" placeholder="object name, e.g. metal sheet" />
-              <input
-                class="threshold"
-                type="number"
-                min="0.01"
-                max="0.99"
-                step="0.01"
-                v-model.number="query.threshold"
-              />
-              <button class="ghost danger" @click="queries.splice(index, 1)" title="remove">×</button>
-            </div>
-            <button class="ghost" @click="addQuery">+ add object</button>
-          </div>
 
           <div class="actions">
-            <button class="primary" @click="savePrompts" :disabled="saving || !queries.length">
-              {{ saving ? 'saving…' : 'save task' }}
-            </button>
+            <button class="primary" @click="openModal('task')">new task</button>
             <button class="ghost" @click="loadPrompts">reload</button>
             <button class="ghost danger" @click="clearPrompts" :disabled="!queries.length">
               clear
@@ -266,29 +245,35 @@
           </table>
           <p v-else class="muted">No task configured for this camera.</p>
 
-          <h3>Recent results</h3>
+          <h3>Latest result</h3>
           <table class="applied" v-if="history.length">
             <thead>
               <tr><th>frame</th><th>found</th><th>inference</th></tr>
             </thead>
             <tbody>
-              <tr v-for="entry in history" :key="entry.frame">
-                <td>{{ entry.frame }}</td>
-                <td>{{ entry.summary }}</td>
-                <td>{{ entry.inference }}</td>
+              <tr>
+                <td>{{ history[0].frame }}</td>
+                <td>{{ history[0].summary }}</td>
+                <td>{{ history[0].inference }}</td>
               </tr>
             </tbody>
           </table>
           <p v-else class="muted">Waiting for the first analysed frame…</p>
+          <button class="link" v-if="history.length" @click="openModal('results')">
+            all results ({{ history.length }})
+          </button>
         </aside>
 
         <aside class="panel robot-panel" v-if="robot && robot.enabled">
           <h2>Robot link</h2>
-          <p class="muted">
-            Tracked objects are published to a Modbus controller. The stream has to be
-            switched on, and stops when the service restarts. Arming is separate: it decides
-            whether the arm may move, not whether the controller hears about the cell.
-          </p>
+          <details class="help">
+            <summary>what the controller hears, and when</summary>
+            <p>
+              Tracked objects are published to a Modbus controller. The stream has to be switched
+              on, and stops when the service restarts. Arming is separate: it decides whether the
+              arm may move, not whether the controller hears about the cell.
+            </p>
+          </details>
 
           <div class="robot-state">
             <span :class="['pill', robot.link.connected ? 'ok' : 'neutral']">
@@ -316,7 +301,6 @@
             <button class="ghost" @click="toggleArm" :disabled="robotBusy">
               {{ robot.armed ? 'disarm' : 'arm' }}
             </button>
-            <button class="ghost" @click="discoverRobot" :disabled="robotBusy">discover</button>
             <button
               class="ghost"
               @click="testRobot"
@@ -330,61 +314,12 @@
 
           <h3>Controller</h3>
           <p class="muted">
-            Discovery only sweeps the hosts this deployment was configured with, so a
-            controller on another subnet is entered by hand.
-          </p>
-          <div class="robot-target">
-            <label>
-              host
-              <input
-                type="text"
-                v-model.trim="targetForm.host"
-                placeholder="192.168.0.10"
-                :disabled="robotBusy"
-              />
-            </label>
-            <label>
-              port
-              <input
-                type="number"
-                min="1"
-                max="65535"
-                v-model.number="targetForm.port"
-                :disabled="robotBusy"
-              />
-            </label>
-            <button
-              class="ghost"
-              @click="connectRobot"
-              :disabled="robotBusy || !targetForm.host"
-            >
-              connect
-            </button>
-          </div>
-          <p class="muted">
             current: {{ robot.target.host || 'none' }}:{{ robot.target.port }}
             · unit {{ robot.target.unit_id }}
           </p>
+          <button class="ghost" @click="openModal('robot')">link settings</button>
 
-          <div class="robot-devices" v-if="robotDevices.length">
-            <div
-              v-for="device in robotDevices"
-              :key="device.host + ':' + device.port"
-              class="registry-item"
-            >
-              <div class="robot-device-name">
-                <strong>{{ device.host }}:{{ device.port }}</strong>
-                <span class="muted"> · {{ device.kind }}</span>
-                <span class="muted"> · {{ device.latency_ms.toFixed(1) }} ms</span>
-              </div>
-              <button class="ghost" @click="selectRobot(device)" :disabled="robotBusy">
-                select
-              </button>
-            </div>
-          </div>
-          <p class="muted" v-if="robotHint">{{ robotHint }}</p>
-
-          <table class="applied">
+          <table class="applied counters">
             <tbody>
               <tr><th>frames published</th><td>{{ robot.counters.published }}</td></tr>
               <tr><th>objects over slots</th><td>{{ robot.counters.skipped_capacity }}</td></tr>
@@ -394,42 +329,6 @@
               <tr><th>skipped</th><td>{{ robotSkipped }}</td></tr>
             </tbody>
           </table>
-
-          <h3>Camera geometry</h3>
-          <p class="muted">
-            The projection assumes the camera looks straight down. Height is what turns a box
-            in the frame into millimetres on the floor; measure it once.
-          </p>
-          <div class="robot-geometry">
-            <label>
-              height (mm)
-              <input
-                type="number"
-                min="500"
-                max="6000"
-                step="50"
-                v-model.number="geometryForm.height_mm"
-                :disabled="robotBusy"
-              />
-            </label>
-            <label>
-              field of view (°)
-              <input
-                type="number"
-                min="10"
-                max="180"
-                step="1"
-                v-model.number="geometryForm.fov_degrees"
-                :disabled="robotBusy"
-              />
-            </label>
-            <button class="ghost" @click="saveGeometry" :disabled="robotBusy">save</button>
-          </div>
-          <p class="muted" v-if="cameraGeometry">
-            floor across the frame: {{ cameraGeometry.floor_width_mm.toFixed(0) }} ×
-            {{ cameraGeometry.floor_height_mm.toFixed(0) }} mm
-            <span v-if="cameraGeometry.source === 'default'"> · not measured yet</span>
-          </p>
 
           <h3>Last command</h3>
           <p class="muted" v-if="!robot.last">Nothing written yet.</p>
@@ -443,7 +342,179 @@
             <span class="muted">{{ robot.last.detail }}</span>
           </p>
         </aside>
+        </div>
       </main>
+
+      <div class="modal-backdrop" v-if="modal" @click.self="closeModal()">
+        <section class="modal" :class="'modal-' + modal" role="dialog" aria-modal="true">
+          <header class="modal-head">
+            <h2 v-if="modal === 'task'">Cognition task</h2>
+            <h2 v-else-if="modal === 'robot'">Robot link settings</h2>
+            <h2 v-else>All results</h2>
+            <button class="ghost" @click="closeModal()">close</button>
+          </header>
+
+          <div class="modal-body" v-if="modal === 'task'">
+            <details class="help">
+              <summary>one query per object, one threshold each</summary>
+              <p>
+                Keep actuation strict and safety-relevant classes loose. Saving replaces the whole
+                set for this camera.
+              </p>
+            </details>
+            <div class="queries">
+              <div class="query" v-for="(query, index) in queries" :key="index">
+                <input v-model="query.label" placeholder="object name, e.g. metal sheet" />
+                <input
+                  class="threshold"
+                  type="number"
+                  min="0.01"
+                  max="0.99"
+                  step="0.01"
+                  v-model.number="query.threshold"
+                />
+                <button class="ghost danger" @click="queries.splice(index, 1)" title="remove">
+                  ×
+                </button>
+              </div>
+              <button class="ghost" @click="addQuery">+ add object</button>
+            </div>
+            <div class="actions">
+              <button class="primary" @click="savePrompts" :disabled="saving || !queries.length">
+                {{ saving ? 'saving…' : 'save task' }}
+              </button>
+              <button class="ghost" @click="loadPrompts">reload</button>
+            </div>
+            <p class="muted" v-if="applied.length">
+              live now: {{ applied.map((entry) => entry.label).join(', ') }}
+            </p>
+          </div>
+
+          <div class="modal-body" v-else-if="modal === 'robot'">
+            <h3>Controller</h3>
+            <details class="help">
+              <summary>why a controller may not be discovered</summary>
+              <p>
+                Discovery only sweeps the hosts this deployment was configured with, so a controller
+                on another subnet is entered by hand.
+              </p>
+            </details>
+            <div class="robot-target">
+              <label>
+                host
+                <input
+                  type="text"
+                  v-model.trim="targetForm.host"
+                  placeholder="192.168.0.10"
+                  :disabled="robotBusy"
+                />
+              </label>
+              <label>
+                port
+                <input
+                  type="number"
+                  min="1"
+                  max="65535"
+                  v-model.number="targetForm.port"
+                  :disabled="robotBusy"
+                />
+              </label>
+              <button
+                class="ghost"
+                @click="connectRobot"
+                :disabled="robotBusy || !targetForm.host"
+              >
+                connect
+              </button>
+            </div>
+            <div class="robot-actions">
+              <button class="ghost" @click="discoverRobot" :disabled="robotBusy">
+                {{ robotBusy ? 'scanning…' : 'discover' }}
+              </button>
+              <span class="muted">
+                scans the configured hosts only; a controller elsewhere is typed in above
+              </span>
+            </div>
+            <p class="muted">
+              current: {{ robot.target.host || 'none' }}:{{ robot.target.port }}
+              · unit {{ robot.target.unit_id }}
+            </p>
+
+            <div class="robot-devices" v-if="robotDevices.length">
+              <div
+                v-for="device in robotDevices"
+                :key="device.host + ':' + device.port"
+                class="registry-item"
+              >
+                <div class="robot-device-name">
+                  <strong>{{ device.host }}:{{ device.port }}</strong>
+                  <span class="muted"> · {{ device.kind }}</span>
+                  <span class="muted"> · {{ device.latency_ms.toFixed(1) }} ms</span>
+                </div>
+                <button class="ghost" @click="selectRobot(device)" :disabled="robotBusy">
+                  select
+                </button>
+              </div>
+            </div>
+            <p class="muted" v-if="robotHint">{{ robotHint }}</p>
+
+            <h3>Camera geometry</h3>
+            <details class="help">
+              <summary>height and field of view turn a box into millimetres</summary>
+              <p>
+                The projection assumes the camera looks straight down. Measure the height once; the
+                field of view is the lens spec, not the zoomed-in view.
+              </p>
+            </details>
+            <div class="robot-geometry">
+              <label>
+                height (mm)
+                <input
+                  type="number"
+                  min="500"
+                  max="6000"
+                  step="50"
+                  v-model.number="geometryForm.height_mm"
+                  :disabled="robotBusy"
+                />
+              </label>
+              <label>
+                field of view (°)
+                <input
+                  type="number"
+                  min="10"
+                  max="180"
+                  step="1"
+                  v-model.number="geometryForm.fov_degrees"
+                  :disabled="robotBusy"
+                />
+              </label>
+              <button class="ghost" @click="saveGeometry" :disabled="robotBusy">save</button>
+            </div>
+            <p class="muted" v-if="cameraGeometry">
+              floor across the frame: {{ cameraGeometry.floor_width_mm.toFixed(0) }} ×
+              {{ cameraGeometry.floor_height_mm.toFixed(0) }} mm
+              <span v-if="cameraGeometry.source === 'default'"> · not measured yet</span>
+            </p>
+          </div>
+
+          <div class="modal-body modal-body-wide" v-else>
+            <table class="applied" v-if="history.length">
+              <thead>
+                <tr><th>frame</th><th>found</th><th>inference</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="entry in history" :key="entry.frame">
+                  <td>{{ entry.frame }}</td>
+                  <td>{{ entry.summary }}</td>
+                  <td>{{ entry.inference }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="muted">Waiting for the first analysed frame…</p>
+          </div>
+        </section>
+      </div>
 
       <footer class="footer">
         <span class="muted">

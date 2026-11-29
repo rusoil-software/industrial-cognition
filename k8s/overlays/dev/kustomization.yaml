@@ -51,6 +51,8 @@ images:
     newTag: dev
   - name: industrial-cognition/vision
     newTag: dev
+  - name: industrial-cognition/ui
+    newTag: dev
 
 patches:
   # Small volumes so the overlay fits on a laptop disk.

@@ -183,3 +183,73 @@ No multi-camera view (one camera per page; the registry lists many, the stage sh
 No historical playback or result persistence in the UI. No zone/area constraints per query -
 deliberately deferred. No server-side overlay rendering (boxes are drawn in the browser, so a
 second viewer costs one MJPEG stream each).
+
+## The console runs in its own container
+
+Since 2026-11-29 the Operator Console is a third image (`industrial-cognition/ui`,
+`ui/Dockerfile`, nginx 1.27-alpine) served by Deployment/Service `console`
+(Service port 80 -> container 8080). It is not baked into the API image:
+
+* it changes on a different cadence -- a stylesheet fix must not rebuild the 3.5 GB
+  worker or restart the pipeline;
+* an operator can still reach a *stale* console that explains the outage while the
+  API pod is crash-looping, which is exactly when the console matters;
+* it has no Python dependency at all.
+
+`ui/nginx.conf` serves the static files and proxies the API path list
+(`/health`, `/readyz`, `/status`, `/auth`, `/cameras`, `/robot`, `/settings`,
+`/metrics`, `/ws/`) so the console and the API share one origin and the session
+cookie simply works. Two things in that file are load-bearing and easy to undo:
+
+* `proxy_buffering off` on the proxied paths -- without it the MJPEG preview waits
+  for a buffer that never fills;
+* the literal upstream `api:80` (the *Service* port, not the container's 8000). A
+  variable upstream looks tidier but is resolved without the pod's search domains
+  and answers 502 on every proxied path while `/` still renders.
+
+`scripts/console.ps1` now forwards `svc/console` by default (`-Service` is still
+there for anyone who wants the API directly).
+
+## One page, or as close as the screen allows
+
+The dashboard is a 3-row grid (`header / board / footer`) sized to `100dvh`, so the
+page itself never scrolls; only the rail scrolls, and on the sizes below it does not
+need to.
+
+| Screen | Behaviour |
+| --- | --- |
+| >= 1800 px wide (wide, ultrawide) | one row: video + two rail columns side by side |
+| 1100-1799 px (standard desktop) | video + one rail column, everything visible at 900 px tall and up |
+| <= 1050 px tall | the collapsible hints collapse away, panel padding tightens |
+| 900-1099 px wide (tablet landscape) | video band on top, two rail panels side by side below; the page scrolls |
+| <= 899 px (tablet portrait) | the page scrolls; the viewport keeps 46vh so the video is still usable |
+| <= 599 px (mobile) | 38vh viewport, smaller pills, single column |
+
+Verified with headless Edge screenshots at 2560x1080, 1920x1080, 1440x900,
+1280x1024, 1024x768, 768x1024 and 390x844. At 1280x1024 and above the whole console
+(cognition task, robot link, controller, counters, camera geometry, last command) is
+visible without scrolling; the two-up counter pairs and the hidden hints exist for
+exactly that screen height.
+## Setup lives in dialogs, state stays on the dashboard
+
+As of 2026-11-29 the panels carry only what an operator reads while watching: the
+applied task, the newest result, the link flags, the counters and the last command.
+Everything that is set once and then left alone moved into one of three dialogs, which
+is what keeps the dashboard on one screen at 1280x1024 without shrinking the type.
+
+| Dialog | Opens from | Holds |
+| --- | --- | --- |
+| Cognition task | `new task` | the query editor, one threshold per object, save / reload |
+| All results | `all results (n)` under the newest result | every processed frame, newest first |
+| Robot link settings | `link settings` under the controller | host/port, discovery results, camera height and field of view |
+
+The panel keeps `new task`, `reload` and `clear`: `clear` is a real `DELETE`, not an
+editor reset, so it does not belong behind an extra click. `Escape` closes the open
+dialog, as does clicking the backdrop, and nothing is saved implicitly — closing a
+dialog discards an unsaved edit on purpose.
+
+`console.ps1` and the token login both land on `/`. The console container serves the
+dashboard at `/` and proxies only the API prefixes, so a redirect to the API's legacy
+`/ui/` mount would 404; `LOGIN_REDIRECT` (set to `/` in the API Deployment) is what
+keeps the single-image fallback usable without teaching the console container to
+serve `/ui/`.

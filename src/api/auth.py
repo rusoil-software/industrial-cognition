@@ -116,6 +116,10 @@ class AuthSettings:
     login_token: str
     #: JWT signing key. Falls back to the login token, which lives in the same Secret.
     jwt_secret: str
+    #: Where a successful token login sends the browser. `/ui/` is the API's own
+    #: static mount (single-image MVP); the split deployment serves the console
+    #: from its own container at `/`, so it sets `LOGIN_REDIRECT=/`.
+    login_redirect: str = "/ui/"
     ttl_seconds: int = 12 * 3600
     cookie_secure: bool = False
     required: bool = True
@@ -138,6 +142,7 @@ def get_settings() -> AuthSettings:
     return AuthSettings(
         login_token=token,
         jwt_secret=secret,
+        login_redirect=(os.getenv("LOGIN_REDIRECT", "/ui/").strip() or "/ui/"),
         ttl_seconds=int(os.getenv("AUTH_TTL_SECONDS", str(12 * 3600))),
         cookie_secure=os.getenv("AUTH_COOKIE_SECURE", "0").strip().lower()
         in ("1", "true", "yes"),
