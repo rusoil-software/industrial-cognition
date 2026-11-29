@@ -102,10 +102,15 @@ log "Building ${vision_ref} from src/vision/Dockerfile.worker"
 # VISION_TORCH=1 additionally installs requirements/vision-torch.txt (~2.5 GB of
 # torch/torchvision) so the worker can run OWLv2 on the TensorRT/CUDA rungs. Off by
 # default: the worker serves the exported ONNX graph without it.
+#
+# VISION_MODEL=1 (the default here) bakes the OWLv2 graph and its tokenised text
+# query into the image, which removes the model-cache claim and the loader pod. The
+# Dockerfile defaults to 0 so CI, which has no artifact, keeps building.
 docker build \
   --build-arg "VISION_TORCH=${VISION_TORCH:-0}" \
   --build-arg "VISION_GPU=${VISION_GPU:-0}" \
   --build-arg "VISION_TRT=${VISION_TRT:-0}" \
+  --build-arg "VISION_MODEL=${VISION_MODEL:-1}" \
   --file "${REPO_ROOT}/src/vision/Dockerfile.worker" \
   --tag "${vision_ref}" \
   --label "org.opencontainers.image.revision=$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)" \

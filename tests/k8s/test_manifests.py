@@ -636,3 +636,55 @@ def test_documentation_references_the_real_entrypoints() -> None:
         "k8s/components/monitoring",
     ):
         assert expected in doc, f"doc/k8s.md does not mention {expected}"
+
+
+# --------------------------------------------------------------------------- #
+# The model ships inside the worker image (doc/model-image.md)
+# --------------------------------------------------------------------------- #
+def test_the_vision_worker_reads_its_model_from_the_image(rendered) -> None:
+    """No claim is mounted at /app/models.
+
+    A Bound-but-empty `model-cache` claim kept the pod "Running" while every task
+    died with "no tokenised text query", so the baked image is the contract and the
+    mount is the opt-in variant. Pinned here because re-adding the mount is the
+    obvious way to "fix" a missing model, and it would silently shadow the artifact.
+    """
+    workload = by_component(rendered, "vision")
+    spec = workload.document["spec"]["template"]["spec"]
+    volumes = {volume["name"] for volume in spec.get("volumes") or []}
+    assert "model-cache" not in volumes
+    mounts = [
+        mount
+        for container in containers(workload)
+        for mount in container.get("volumeMounts") or []
+    ]
+    assert all(mount["mountPath"] != "/app/models" for mount in mounts), mounts
+
+
+def test_the_worker_dockerfile_bakes_the_model_behind_a_guard() -> None:
+    dockerfile = (repo_root() / "src" / "vision" / "Dockerfile.worker").read_text(
+        encoding="utf-8"
+    )
+    assert "ARG VISION_MODEL=0" in dockerfile
+    assert "/app/models/owl2_model.onnx" in dockerfile
+    # A build without the artifact must fail loudly rather than ship a worker that
+    # cannot infer.
+    assert "VISION_MODEL=1 needs" in dockerfile
+
+
+def test_the_build_context_allows_the_artifact_for_the_worker_only() -> None:
+    """The API image must not carry a 293 MiB graph it never loads."""
+    root_ignore = (repo_root() / ".dockerignore").read_text(encoding="utf-8")
+    worker_ignore = (
+        repo_root() / "src" / "vision" / "Dockerfile.worker.dockerignore"
+    ).read_text(encoding="utf-8")
+
+    assert "src/owl/models/" in root_ignore
+    assert "*.onnx" in root_ignore
+
+    worker_lines = {line.strip() for line in worker_ignore.splitlines()}
+    assert "src/owl/models/" not in worker_lines
+    assert "*.onnx" not in worker_lines
+    # Compiled engines stay out even though the graph does not: an engine is keyed to
+    # one (GPU, driver, TensorRT) triple.
+    assert "*.engine" in worker_lines

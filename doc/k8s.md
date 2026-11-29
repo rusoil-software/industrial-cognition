@@ -247,7 +247,7 @@ ConfigMap — credentials live in the Secret (`§5`).
 | `rabbitmq-data` | `volumeClaimTemplates` | 20Gi | rabbitmq |
 | `redis-data` | `volumeClaimTemplates` | 10Gi | redis |
 | `minio-data` | `volumeClaimTemplates` | 100Gi | minio |
-| `industrial-cognition-model-cache` | standalone PVC (`ReadWriteOnce`) | 6Gi | vision (`/app/models`), camera (`/app/models`, read-only) |
+| `industrial-cognition-model-cache` | standalone PVC (`ReadWriteOnce`) | 6Gi | unused by default since 2026-11-29 (the graph ships in the image, `doc/model-image.md`); still mounted by `k8s/tools/model-loader.yaml` and by the opt-in variant |
 | `prometheus-storage` | `volumeClaimTemplates` (monitoring component) | 20Gi | prometheus |
 | `grafana-storage` | `volumeClaimTemplates` (monitoring component) | 5Gi | grafana |
 | `loki-storage` | `volumeClaimTemplates` (monitoring component) | 20Gi | loki |
@@ -292,17 +292,22 @@ still mounted by a running pod stays `Terminating` indefinitely — which is why
 ### The OWLv2 model
 
 `src/owl/models/**` is **git-ignored** (`src/owl/models/cuda/owl2_model.onnx` is a ~300 MB artifact), so the
-model can never be part of the repository manifest set. Choose one of:
+model can never be part of the repository manifest set. Two ways to deliver it:
 
-1. **Baked into the image** (simplest, KISS): the build pipeline copies the model into
-   `industrial-cognition/vision` and no `model-cache` PVC is needed. Remove the `model-cache` volume from
-   `deployment-vision.yaml`.
-2. **Populated PVC** (default here): upload the model once into the `industrial-cognition-model-cache` PVC
-   (`kubectl cp` via a helper pod, or `mc cp` from MinIO), then the read-only mount is enough.
+1. **Baked into the image** — *the default since 2026-11-29*. `install.ps1` and
+   `k8s/scripts/build-images.sh` pass `VISION_MODEL=1`, the worker Dockerfile copies the graph and
+   `k8s/dev/text_queries.json` into `/app/models`, and `deployment-vision.yaml` mounts no claim. The
+   build fails with an explicit message when the artifact is absent from the build context, so an
+   image that cannot infer is never produced. Rationale, trade-offs and the revert patch:
+   `doc/model-image.md`. The claim still exists for the mounted variant and for
+   `k8s/tools/model-loader.yaml`, but nothing depends on it any more.
+2. **Populated PVC** (opt-in): build with `VISION_MODEL=0`, apply the patch in
+   `doc/model-image.md` §5 to mount `industrial-cognition-model-cache` read-only at `/app/models`,
+   and upload the model once (`kubectl cp` via `k8s/tools/model-loader.yaml`).
 
-Without either, the vision worker starts but `VisionService.load_model()` finds no artifact. The worker is a
-Celery consumer, so it stays `Running` and only fails when a task arrives — check
-`kubectl -n cogni-ns exec deploy/vision -- ls -l /app/models` after a model rollout.
+Either way, check `kubectl -n cogni-ns exec deploy/vision -- ls -l /app/models` after a model rollout. The
+worker is a Celery consumer, so a missing artifact leaves it `Running` and it only fails when a task arrives
+— which is exactly why the baked-in path is now the default instead of a documented option.
 
 ---
 

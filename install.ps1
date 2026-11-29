@@ -236,8 +236,21 @@ if (-not $SkipBuild) {
     Invoke-Checked "api image build" {
         docker build @cacheFlags -f src/api/Dockerfile -t $apiImage .
     }
+    # VISION_MODEL=1 bakes the OWLv2 graph and its tokenised text query into the
+    # worker image, which is what removes the model-cache claim, the loader pod and
+    # the "Bound but empty" failure mode (doc/model-image.md). On by default here and
+    # in k8s/scripts/build-images.sh; the Dockerfile defaults to 0 so CI - which has
+    # no artifact - keeps building the model-agnostic image.
+    $visionModel = if ($env:VISION_MODEL) { $env:VISION_MODEL } else { "1" }
+    if ($visionModel -eq "1") {
+        $modelPath = Join-Path $RepoRoot "src/owl/models/cuda/owl2_model.onnx"
+        if (-not (Test-Path $modelPath)) {
+            Fail "VISION_MODEL=1 needs src/owl/models/cuda/owl2_model.onnx. Run scripts/export_model.py, or set VISION_MODEL=0 to build a worker that mounts the claim."
+        }
+        Ok "VISION_MODEL=1 - the worker image will carry the OWLv2 artifact"
+    }
     Invoke-Checked "vision image build" {
-        docker build @cacheFlags --build-arg "VISION_TORCH=$visionTorch" --build-arg "VISION_GPU=$visionGpu" --build-arg "VISION_TRT=$visionTrt" -f src/vision/Dockerfile.worker -t $visionImage .
+        docker build @cacheFlags --build-arg "VISION_TORCH=$visionTorch" --build-arg "VISION_GPU=$visionGpu" --build-arg "VISION_TRT=$visionTrt" --build-arg "VISION_MODEL=$visionModel" -f src/vision/Dockerfile.worker -t $visionImage .
     }
 } else {
     Step "images (-SkipBuild: reusing what is already in the Docker daemon)"

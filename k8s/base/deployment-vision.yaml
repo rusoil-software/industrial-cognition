@@ -180,15 +180,15 @@ spec:
               drop: ["ALL"]
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
-            - { name: model-cache, mountPath: /app/models, readOnly: true }
       volumes:
         - name: tmp
           emptyDir: {}
-        # Populated out-of-band (see doc/k8s.md §4). The OWLv2 ONNX artifact is
-        # git-ignored, so it can never arrive with the manifests.
-        - name: model-cache
-          persistentVolumeClaim:
-            claimName: industrial-cognition-model-cache
+        # The OWLv2 graph and its tokenised text query are baked into the image
+        # (VISION_MODEL=1, doc/model-image.md), so there is no claim to mount here.
+        # That is deliberate: a Bound-but-empty `model-cache` claim used to leave the
+        # worker "Running" while every task died with "no tokenised text query", and
+        # nothing in the pod status said so. To go back to out-of-band delivery,
+        # apply the patch in doc/model-image.md §5 and build with VISION_MODEL=0.
 ---
 apiVersion: v1
 kind: Service

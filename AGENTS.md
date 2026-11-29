@@ -202,6 +202,28 @@ same Service name and `MINIO_*` secret keys — no application code changed).
   claim **and** the `Released` PersistentVolume before re-applying. Details in
   `doc/object-storage.md` §6.1.
 
+## The model ships inside the worker image (2026-11-29)
+
+`VISION_MODEL=1` is the default in `install.ps1` and `k8s/scripts/build-images.sh`, so the
+worker image carries `/app/models/owl2_model.onnx` and `/app/models/text_queries.json`
+(`doc/model-image.md`).
+
+- **`deployment-vision.yaml` mounts no claim, on purpose.** A Bound-but-empty
+  `industrial-cognition-model-cache` claim left the pod `Running` while every Celery task died
+  with `FileNotFoundError: no tokenised text query at /app/models/text_queries.json`. Re-adding
+  the mount is the obvious "fix" for a missing model and it silently shadows the baked artifact —
+  `tests/k8s/test_manifests.py` pins the absence.
+- **The artifact gets into the build context only for the worker.** The repository-wide
+  `.dockerignore` excludes `src/owl/models/` and `*.onnx` so the API image stays small;
+  `src/vision/Dockerfile.worker.dockerignore` is BuildKit's per-Dockerfile override and repeats
+  every other exclusion. Keep the two files in sync when either changes.
+- **The Dockerfile default is `VISION_MODEL=0`** so CI, which has no artifact, still builds. If
+  the artifact is missing under `VISION_MODEL=1` the build fails with a named message rather than
+  producing a worker that cannot infer.
+- **TensorRT engines are never baked.** An engine is keyed to one (GPU, driver, TensorRT) triple;
+  a baked engine is an image that works on the machine that built it and fails obscurely
+  elsewhere. The runtime builds it per session instead.
+
 ## Repo conventions
 
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.

@@ -286,10 +286,17 @@ nothing beyond Docker.
 
 | Build | Worker image size | What the host needs |
 | --- | --- | --- |
-| default | ~1 GB | nothing — ONNX Runtime on `CPUExecutionProvider` |
+| default | ~1.3 GB | nothing — ONNX Runtime on `CPUExecutionProvider`, OWLv2 baked in |
+| `VISION_MODEL=0` | ~1 GB | nothing — but the model must arrive from the `model-cache` claim |
 | `VISION_GPU=1` | ~2.5 GB | NVIDIA driver + container runtime exposing `/dev/nvidia*` |
 | `VISION_TRT=1` | +~1 GB | the above, plus a GPU whose driver matches the bundled TensorRT |
 | `VISION_TORCH=1` | +~2.5 GB | Python-level PyTorch; only for `VISION_BACKEND=owl2-torch` |
+
+`VISION_MODEL=1` (the default in both installers) copies
+`src/owl/models/cuda/owl2_model.onnx` into the image at `/app/models`, so the worker
+cannot start without the graph it needs. The artifact is git-ignored: build it with
+`scripts/export_model.py` first, or set `VISION_MODEL=0` and mount the claim. Why the
+default changed, and what it costs: [`doc/model-image.md`](doc/model-image.md).
 
 `install.ps1` / `install.cmd` read these from the **environment**:
 

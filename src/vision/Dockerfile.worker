@@ -102,6 +102,33 @@ RUN if [ "$VISION_TRT" = "1" ]; then \
     fi
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.11/site-packages/tensorrt_libs:/usr/local/lib/python3.11/site-packages/tensorrt_lean_libs:${LD_LIBRARY_PATH}
 
+# VISION_MODEL=1 bakes the OWLv2 graph and its tokenised text query into the image,
+# so the worker cannot start without them. That removes the model-cache PVC, the
+# loader pod and the failure mode where a Bound-but-empty claim leaves every task
+# dying with "no tokenised text query at /app/models/text_queries.json" while the
+# pod reports itself healthy (doc/model-image.md §1).
+#
+# The ONNX file is git-ignored and produced by scripts/export_model.py, so this is
+# opt-in at build time and the guard below fails loudly instead of shipping a worker
+# that cannot infer. The default is 0 for CI, which has no artifact; both installers
+# pass VISION_MODEL=1 by default.
+#
+# src/vision/Dockerfile.worker.dockerignore is what lets the artifact into this
+# build context at all - the repository-wide .dockerignore excludes it.
+ARG VISION_MODEL=0
+COPY src/owl/models/ /tmp/model-src/
+COPY k8s/dev/text_queries.json /app/models/text_queries.json
+RUN set -eu; \
+    if [ "$VISION_MODEL" = "1" ]; then \
+        if [ ! -s /tmp/model-src/cuda/owl2_model.onnx ]; then \
+            echo "VISION_MODEL=1 needs src/owl/models/cuda/owl2_model.onnx in the build context." >&2; \
+            echo "Run scripts/export_model.py, or build with VISION_MODEL=0 and mount the claim." >&2; \
+            exit 1; \
+        fi; \
+        cp /tmp/model-src/cuda/owl2_model.onnx /app/models/owl2_model.onnx; \
+    fi; \
+    rm -rf /tmp/model-src
+
 # Copy the entire source code structure
 COPY src/ ./src/
 

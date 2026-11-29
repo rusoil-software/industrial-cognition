@@ -529,6 +529,16 @@ below is CPU, and it is enough.*
     12's question, this item is "with what, once we know where". A model image also gives item 13 a different
     answer than MinIO: nothing to deliver if the model ships inside the container, at the cost of a larger image
     that a registry makes cheap to cache and expensive to rebuild blindly.
+    * **✅ Done (2026-11-29): the model ships inside the worker image.** `VISION_MODEL=1` is the default in
+      `install.ps1` and `k8s/scripts/build-images.sh`: the Dockerfile copies
+      `src/owl/models/cuda/owl2_model.onnx` and `k8s/dev/text_queries.json` into `/app/models` behind a guard
+      that fails the build when the artifact is absent, and `deployment-vision.yaml` no longer mounts the
+      `model-cache` claim. `src/vision/Dockerfile.worker.dockerignore` is what lets the artifact into that build
+      context without putting it in the API image. Verified live: `/app/models/owl2_model.onnx` 307,659,194 B
+      inside the pod, `loading OWLv2 from /app/models/owl2_model.onnx`, 38/38 e2e checks after the rebuild.
+      Design record: `doc/model-image.md`. *Still open under this heading:* (a) the vendor-verified runtime base
+      image, and a baked TensorRT engine per target GPU.
+
 
 **16. &#9745; Measure the candidate detectors instead of arguing about them.** - done 2026-10-21
 *Added by the owner: "OWL 2 fundamentally does not think and would never be able to solve the task on
