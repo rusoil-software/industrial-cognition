@@ -7,6 +7,7 @@ build/
 .eggs/
 src/owl/models/**
 .pytest_cache/**
+pytest-of-*/
 
 # IDE
 .vscode/

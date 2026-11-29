@@ -175,13 +175,8 @@ def test_decode_image_rejects_empty_and_garbage() -> None:
         decode_image(b"not an image at all")
 
 
-def test_reference_processor_agrees_when_transformers_is_available() -> None:
-    """Cross-check the constants and maths against HuggingFace's processor.
-
-    Skipped when `transformers` is absent (it is an export-time dependency, not a
-    runtime one). When present in CI this turns the CLIP mean/std assumption from
-    a comment into a test.
-    """
+def _reference_pixel_values(rgb: np.ndarray) -> np.ndarray:
+    """Run HuggingFace's OWLv2 image processor, or skip when it is unavailable."""
     transformers = pytest.importorskip("transformers")
     # `Owlv2ImageProcessor` needs both torch and torchvision at import time, even
     # though it is a pure image processor.
@@ -190,17 +185,75 @@ def test_reference_processor_agrees_when_transformers_is_available() -> None:
     from PIL import Image
 
     processor = transformers.Owlv2ImageProcessor(size={"height": 960, "width": 960})
+    reference = processor(images=Image.fromarray(rgb), return_tensors="np")
+    return np.asarray(reference["pixel_values"], dtype=np.float32)
 
-    rng = np.random.default_rng(7)
-    rgb = rng.integers(0, 256, size=(300, 200, 3), dtype=np.uint8)
+
+def test_reference_processor_agrees_on_channel_order_and_normalisation() -> None:
+    """The CLIP mean/std and the BGR-to-RGB swap match the reference exactly.
+
+    A solid colour makes the geometry irrelevant, so this compares only the parts
+    that must agree bit for bit: channel order, rescale factor and normalisation.
+    It is the assumption the whole preprocessing path rests on and the one that
+    silently changes detection scores when it drifts.
+    """
+    for name, colour in (
+        ("red", (255, 0, 0)),
+        ("green", (0, 255, 0)),
+        ("blue", (0, 0, 255)),
+        ("grey", (128, 128, 128)),
+    ):
+        rgb = np.zeros((300, 200, 3), dtype=np.uint8)
+        rgb[:, :] = colour
+        theirs = _reference_pixel_values(rgb)
+        image_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        ours = to_model_input(image_bgr)
+        assert ours.shape == theirs.shape, name
+        # The reference pads its square with mid-grey and pushes the padding to the
+        # bottom-right, so compare a region each pipeline fills with image content
+        # (the 200x300 frame becomes 640x960 there). A deviation in channel order or
+        # normalisation shows up here immediately; the geometry is pinned below.
+        content = (slice(None), slice(None), slice(100, 800), slice(100, 600))
+        assert np.allclose(ours[content], theirs[content], atol=1e-6), name
+
+
+def test_reference_processor_keeps_aspect_where_the_runtime_stretches() -> None:
+    """Document the one deliberate deviation from the reference processor.
+
+    HuggingFace's processor resizes a 200x300 frame to 640x960 and pads the rest of
+    the square with the normalised "black" value, pushing the padding to the
+    bottom-right. `PreprocessConfig` defaults to `resize_mode="stretch"`, which maps
+    the frame across the whole 960x960 grid, and `"letterbox"` centres the padding
+    instead. So a detection box is not comparable between the two pipelines, and
+    this test pins the mapping rather than pretending the arrays match.
+
+    Consequence worth remembering: every measurement in `doc/detector-benchmark.md`
+    and `doc/vision-pipeline.md` was taken through `"stretch"`, so the operating
+    thresholds belong to that geometry. Switching modes is a measurable experiment,
+    not a free fix.
+    """
+    rgb = np.zeros((300, 200, 3), dtype=np.uint8)
+    # A single bright source pixel at the middle of the frame: where it lands says
+    # everything about the geometry.
+    rgb[150, 100] = (255, 255, 255)
     image_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
-    ours = to_model_input(image_bgr)
+    theirs = _reference_pixel_values(rgb)
+    reference_col = int(np.unravel_index(int(np.argmax(theirs[0, 0])), theirs[0, 0].shape)[1])
+    # Aspect preserved: the 200-wide frame becomes 640 wide, so its centre is at 320.
+    assert abs(reference_col - 320) <= 2, reference_col
 
-    reference = processor(images=Image.fromarray(rgb), return_tensors="np")
-    theirs = np.asarray(reference["pixel_values"], dtype=np.float32)
+    stretched_col = int(
+        np.unravel_index(int(np.argmax(to_model_input(image_bgr)[0, 0])), (960, 960))[1]
+    )
+    # Stretched: the same pixel is mapped across the full width, centre at 480.
+    assert abs(stretched_col - 480) <= 2, stretched_col
 
-    assert ours.shape == theirs.shape
-    # The processor resizes with bicubic exactly as PreprocessConfig does, so the
-    # arrays should agree to within interpolation rounding.
-    assert np.allclose(ours, theirs, atol=2e-3)
+    letterbox_col = int(
+        np.unravel_index(
+            int(np.argmax(to_model_input(image_bgr, PreprocessConfig(resize_mode="letterbox"))[0, 0])),
+            (960, 960),
+        )[1]
+    )
+    # Letterboxed and centred: the 640-wide content starts at 160, centre at 480.
+    assert abs(letterbox_col - 480) <= 2, letterbox_col

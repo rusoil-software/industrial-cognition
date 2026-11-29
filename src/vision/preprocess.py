@@ -34,9 +34,18 @@ hundreds of milliseconds of pure NumPy-identical work at 60 FPS.
 Normalisation uses CLIP statistics (OWLv2's vision tower is CLIP-initialised):
 ``(pixel / 255 - mean) / std`` with the mean/std below. These constants are
 asserted against the reference processor by
-`tests/vision/test_preprocess.py::test_matches_reference_processor` whenever
-`transformers` is importable, so the assumption is checked in CI rather than
+`tests/vision/test_preprocess.py::test_reference_processor_agrees_on_channel_order_and_normalisation`
+whenever `transformers` is importable, so the assumption is checked rather than
 trusted.
+
+The one deliberate deviation is geometry, and it is asserted too
+(`test_reference_processor_keeps_aspect_where_the_runtime_stretches`). Measured on
+the installed 4.49 processor: a 200x300 frame is resized to 640x960 with the aspect
+ratio preserved and the remaining square filled with mid-grey padding pushed to the
+bottom-right, while `resize_mode="stretch"` (the default here) maps the frame across
+the whole 960x960 grid and `"letterbox"` centres the padding. Box coordinates are
+therefore not interchangeable between the two pipelines, and every threshold in
+`doc/detector-benchmark.md` belongs to the stretched geometry.
 """
 
 from __future__ import annotations

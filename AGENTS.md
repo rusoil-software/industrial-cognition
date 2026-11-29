@@ -123,12 +123,24 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
 - **No Helm.** Not deferred, not planned: no chart, no `helm` call anywhere, no native consumer.
   Kustomize ships in `kubectl`, so target machines need no extra toolchain. See `doc/k8s.md` §1.
 
-## Testing and CI (2026-11-28)
+## Testing and CI (2026-11-29)
 
-- **`pytest` is not installed in `.venv`, and must not be installed there.** It is not part of
-  the served image either; `requirements/test.txt` is the CI-only surface. Consequences: any test
-  you write for the app *cannot* be executed locally through the normal path — shell scripts
-  (`scripts/e2e_pipeline.py`) and `python -c` inside a pod are the runnable faces.
+- **`pytest` is now installed in `.venv` (9.2.0), but the venv is not the CI environment.**
+  It carries `transformers`, `torch`, `onnxruntime` and `httpx`, and lacks the app stack:
+  `sqlalchemy`, `fastapi`, `pydantic`, `pyjwt` and `pytest-asyncio` are all absent, so plain
+  `pytest tests` stops at collection on `tests/api` and `tests/camera`. The selection that runs
+  green locally is:
+  `.\.venv\Scripts\python.exe -m pytest tests\vision tests\robot tests\pipeline tests\observability tests\k8s tests\scripts -q`
+  (496 passed, 2 skipped, about three minutes). Anything that imports `src.api`, `src.db` or
+  awaits a coroutine needs the image or CI. The `asyncio_mode` warning in that run is the same
+  missing `pytest-asyncio`.
+- **A locally-runnable test is worth more than a CI-only one, and it will drift.** The
+  preprocessing cross-check against `Owlv2ImageProcessor` had asserted array equality since it
+  was written, and only surfaced as a failure once `transformers` and pytest coexisted locally:
+  the reference keeps the aspect ratio and pads the square with mid-grey on the bottom-right,
+  while `PreprocessConfig` defaults to `resize_mode="stretch"`. The test now pins the constants
+  exactly and the geometry explicitly (`tests/vision/test_preprocess.py`), because "they should
+  agree" was never true and hid the deviation.
 - **Before changing a contract, grep the tests that pin it.** Two red commits came from skipping
   this: `src/api/auth.py`'s `PROTECTED_PREFIXES` was changed (to expose `/metrics`) while
   `tests/api/test_auth.py` still asserted `/metrics` was protected, and `refresh_pipeline_metrics`
