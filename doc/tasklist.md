@@ -493,15 +493,19 @@ below is CPU, and it is enough.*
 
 ### **Stage 4: Tracked Issues (deferred until the MVP runs end to end)**
 
-* 🔴 **Object-storage backend: replace MinIO.** `minio/minio` and `minio/mc` no longer resolve on Docker Hub or
-  Quay (verified with `docker manifest inspect`; `alpine`/`redis`/`postgres`/`rabbitmq` all resolve, so it is
-  the upstream repository, not the network). The manifests currently use `bitnamilegacy/minio:latest`, an
-  explicitly unmaintained archive repository — a stopgap, not a target. Evaluate **SeaweedFS**, **Garage**,
-  **RustFS**, **Ceph RGW** or **Versity Gateway**, roughly in that order.
-  *Scope:* only `k8s/base/statefulset-minio.yaml`, the `minio-bucket-init` Job and the credential key names
-  change. The application contract is the S3 API plus `MINIO_ENDPOINT` / `MINIO_ACCESS_KEY` /
-  `MINIO_SECRET_KEY` / `MINIO_BUCKET_*`, so no service code is affected. See `doc/k8s.md` §2
-  "Object storage (S3)".
+* ✅ **Object-storage backend: replaced MinIO with RustFS.** `minio/minio` and `minio/mc` no longer resolve on
+  Docker Hub or Quay (verified with `docker manifest inspect`; `alpine`/`redis`/`postgres`/`rabbitmq`/
+  `rustfs/rustfs` all resolve, so it is the upstream repository, not the network), and MinIO is AGPL-3.0, which
+  this project does not ship. `k8s/base/statefulset-minio.yaml` now runs **RustFS** (Apache-2.0, same S3 API,
+  same 9000/9001 ports, same Service name and `MINIO_*` credential keys, so no application code changed) as
+  **one pod on one drive**, because RustFS refuses an erasure-code volume set whose endpoints share a physical
+  disk — true on every single-node cluster — and the alternative was shipping
+  `RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true`. `minio-bucket-init` reuses the same image's `rc` client, the dev
+  patch now only shrinks the drive, the prod PodDisruptionBudget went from 3-of-4 to 1, the static Prometheus
+  job was removed (RustFS answers 403 on `/metrics` without a credential), and `tests/k8s` pins the
+  single-replica shape. Design record: `doc/object-storage.md`; operations: `doc/k8s.md` §2.
+  *Still open under this heading:* erasure coding (needs one drive per physical disk, i.e. a multi-disk host,
+  and possibly a second pool) and object-store metrics (OTLP into a collector).
 * 🔴 **RabbitMQ HA.** The broker is a replicated-single StatefulSet. True multi-node clustering needs the
   RabbitMQ Cluster Operator; see `doc/k8s.md` §2 "RabbitMQ clustering".
 * 🔴 **Image delivery, and a model+runtime container.** Two linked questions, both deferred until the MVP runs

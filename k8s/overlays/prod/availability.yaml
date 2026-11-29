@@ -77,8 +77,10 @@ metadata:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
 spec:
-  # Distributed MinIO tolerates a minority loss; keep 3 of 4 available.
-  minAvailable: 3
+  # One RustFS pod on one drive (doc/object-storage.md §3): a disruption takes the
+  # store down, so the budget only has to keep kubelet from evicting it during routine
+  # node maintenance. It cannot be 3 of 4 any more - there is one pod.
+  minAvailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: industrial-cognition

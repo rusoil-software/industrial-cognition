@@ -1,78 +1,70 @@
-# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+# Object storage - S3-compatible store for raw frames and inference results.
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
+# The service is RustFS. It replaced MinIO because `minio/minio` and `minio/mc` stopped
+# resolving on Docker Hub (the repository answers `denied: requested access to the
+# resource is denied`), which made a fresh install impossible even where the image was
+# still cached; MinIO is also AGPL-3.0, which this project does not ship. RustFS speaks
+# the same S3 API on the same 9000/9001 ports, so the Service name, the credential keys
+# and the application configuration are unchanged. See doc/object-storage.md for the
+# evaluation and doc/k8s.md §2 for the operational notes.
 #
-#      http://www.apache.org/licenses/LICENSE-2.0
+# TOPOLOGY: one pod, ONE drive, no erasure coding.
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# RustFS's reference layout puts four drives in one process, which is what the base used
+# first. It cannot start on a single-node cluster: RustFS refuses a volume set whose
+# endpoints resolve to the same physical disk -
 #
-# author : Konstantin Ustiuzhanin
-# date   : 2026-Oct-4
-# ==============================================================================
+#   local erasure endpoints must use distinct physical disks;
+#   detected shared devices [sde => /data/rustfs0, /data/rustfs1, ...]
+#   Set RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true only for local testing or CI
 #
-# MinIO - S3-compatible object storage for raw frames and inference results.
-#
-# The architecture diagram specifies a 4-drive distributed deployment, and that
-# is exactly what the base manifest encodes: 4 StatefulSet replicas, each with
-# its own volume, wired together over the headless Service. All four must be
-# Ready before the cluster serves reads/writes (erasure-coding quorum).
-#
-# For a single-node/dev cluster, `k8s/overlays/dev` patches this down to a
-# single server that is healthy on its own. See doc/k8s.md §4.
----
+# - and every PVC on a one-node cluster lands on the same disk. Bypassing that check in
+# production would trade a real safety check for the *appearance* of redundancy, so the
+# store runs on a single drive and durability comes from the PVC's backing plus backups.
+# Genuine erasure coding needs one drive per physical disk, i.e. a multi-disk host.
 apiVersion: v1
 kind: Service
 metadata:
   name: minio
-  namespace: cogni-ns
   labels:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
 spec:
   type: ClusterIP
-  ports:
-    - { name: http, port: 9000, targetPort: http, protocol: TCP }
-    - { name: console, port: 9001, targetPort: console, protocol: TCP }
   selector:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
+  ports:
+    - { name: http, port: 9000, targetPort: http, protocol: TCP }
+    - { name: console, port: 9001, targetPort: console, protocol: TCP }
 ---
+# Headless service for the StatefulSet's stable network identity.
 apiVersion: v1
 kind: Service
 metadata:
   name: minio-headless
-  namespace: cogni-ns
   labels:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
 spec:
   clusterIP: None
-  publishNotReadyAddresses: true
-  ports:
-    - { name: http, port: 9000, targetPort: http, protocol: TCP }
   selector:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
+  ports:
+    - { name: http, port: 9000, targetPort: http, protocol: TCP }
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: minio
-  namespace: cogni-ns
   labels:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
-    app.kubernetes.io/part-of: industrial-cognition
 spec:
+  replicas: 1
   serviceName: minio-headless
-  replicas: 4
-  podManagementPolicy: Parallel
+  podManagementPolicy: OrderedReady
   selector:
     matchLabels:
       app.kubernetes.io/name: industrial-cognition
@@ -82,213 +74,161 @@ spec:
       labels:
         app.kubernetes.io/name: industrial-cognition
         app.kubernetes.io/component: minio
-        app.kubernetes.io/part-of: industrial-cognition
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9000"
-        prometheus.io/path: "/minio/v2/metrics/cluster"
     spec:
       serviceAccountName: data-services
-      automountServiceAccountToken: false
       priorityClassName: industrial-cognition-critical
-      terminationGracePeriodSeconds: 60
+      # Without this the Service injects `RUSTFS_PORT=<cluster-ip>` style variables that
+      # collide with the server's own, and the pod restarts on a parse error.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
-        # The official MinIO image runs as UID/GID 1000.
-        runAsUser: 1000
-        runAsGroup: 1000
-        fsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: minio
-          # `minio/minio` and `minio/mc` no longer resolve on Docker Hub or Quay.
-          # Verified with `docker manifest inspect`: both are MISSING while
-          # `alpine`, `redis:7-alpine`, `postgres:15-alpine` and
-          # `rabbitmq:3.13-management-alpine` all resolve - so it is the
-          # upstream repository, not the network or the tag.
-          #
-          # This is the pullable fallback. It ships the server
-          # (`/opt/bitnami/minio/bin/minio`) and the client
-          # (`/opt/bitnami/minio-client/bin/mc`, already on PATH), which is why
-          # the bucket-init Job below reuses it. A production installation should
-          # mirror MinIO into its own registry and pin a digest here - see
-          # doc/k8s.md §4.
-          image: bitnamilegacy/minio:latest
+          # Pinned by digest: the project publishes `latest` plus date/alpha tags, and an
+          # unpinned pull would silently swap the storage binary on a rebuild.
+          image: rustfs/rustfs:latest@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
           imagePullPolicy: IfNotPresent
-          # The Bitnami entrypoint is bypassed on purpose: it applies its own
-          # single-drive defaults that would fight the distributed
-          # `MINIO_VOLUMES` set below.
-          command: ["/opt/bitnami/minio/bin/minio"]
-          # The volume set MUST also be an argv positional, not only
-          # `MINIO_VOLUMES`. `minio server` with no positional volume argument
-          # fails with `FATAL Invalid command line arguments: use path style
-          # endpoint for single node setup` even when MINIO_VOLUMES is set.
-          #
-          # `$(MINIO_VOLUMES)` is expanded by the kubelet from the env entry
-          # below, so the distributed `{0...3}` host form used by the base and
-          # the single-node `/data` form used by the dev overlay both work here
-          # without duplicating this list.
-          args:
-            - server
-            - "$(MINIO_VOLUMES)"
-            - --console-address
-            - ":9001"
-            - --address
-            - ":9000"
           ports:
             - { name: http, containerPort: 9000, protocol: TCP }
             - { name: console, containerPort: 9001, protocol: TCP }
           env:
-            - name: MINIO_VOLUMES
-              value: "http://minio-{0...3}.minio-headless.cogni-ns.svc.cluster.local:9000/data"
-            - name: MINIO_ROOT_USER
+            # One path = one drive = no parity. RustFS logs this at startup
+            # ("automatic storage class has no parity"); it is the documented trade-off,
+            # not a misconfiguration.
+            - name: RUSTFS_VOLUMES
+              value: /data
+            - name: RUSTFS_ADDRESS
+              value: "0.0.0.0:9000"
+            # The web console replaces the MinIO browser on the same port. It is not
+            # exposed outside the cluster; reach it with
+            # `kubectl -n cogni-ns port-forward svc/minio 9001:9001`.
+            - name: RUSTFS_CONSOLE_ENABLE
+              value: "true"
+            - name: RUSTFS_CONSOLE_ADDRESS
+              value: "0.0.0.0:9001"
+            # The variable names changed with the server; the values still come from the
+            # same secret keys, so k8s/base/secrets.env needs no new entries.
+            - name: RUSTFS_ACCESS_KEY
               valueFrom:
                 secretKeyRef: { name: industrial-cognition-secrets, key: MINIO_ACCESS_KEY }
-            - name: MINIO_ROOT_PASSWORD
+            - name: RUSTFS_SECRET_KEY
               valueFrom:
                 secretKeyRef: { name: industrial-cognition-secrets, key: MINIO_SECRET_KEY }
-            - name: MINIO_BROWSER_REDIRECT_URL
-              value: "https://mvm.example.com/minio"
-            # MinIO guards `/minio/v2/metrics/cluster` with a bearer token unless this
-            # is set. Prometheus here is in-cluster and has no such token, so the
-            # annotated endpoint would answer 403 and the target would sit DOWN with a
-            # valid reason but no way for an operator to read it. `public` exposes the
-            # counter set to anything that can reach port 9000 inside the namespace -
-            # object counts and byte totals, never object data. On a network where that
-            # matters, restrict port 9000 with a NetworkPolicy instead.
-            - name: MINIO_PROMETHEUS_AUTH_TYPE
-              value: "public"
-          startupProbe:
-            httpGet: { path: /minio/health/live, port: http }
+            # The process needs a writable log directory even with stdout enabled (it
+            # fails to start on a read-only root without one), while `kubectl logs` must
+            # still carry everything: stdout on, directory an emptyDir.
+            - name: RUSTFS_OBS_LOG_STDOUT_ENABLED
+              value: "true"
+            - name: RUSTFS_OBS_LOGGER_LEVEL
+              value: info
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            initialDelaySeconds: 5
             periodSeconds: 10
-            failureThreshold: 30
+            timeoutSeconds: 3
           livenessProbe:
-            httpGet: { path: /minio/health/live, port: http }
+            httpGet: { path: /health, port: http }
             initialDelaySeconds: 30
             periodSeconds: 20
             timeoutSeconds: 5
-            failureThreshold: 5
-          readinessProbe:
-            httpGet: { path: /minio/health/cluster, port: http }
-            initialDelaySeconds: 15
-            periodSeconds: 10
-            timeoutSeconds: 5
             failureThreshold: 6
           resources:
-            requests:
-              cpu: 250m
-              memory: 512Mi
-            limits:
-              cpu: "2"
-              memory: 2Gi
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "2", memory: 2Gi }
           securityContext:
             allowPrivilegeEscalation: false
-            privileged: false
-            capabilities:
-              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           volumeMounts:
             - { name: data, mountPath: /data }
+            - { name: logs, mountPath: /logs }
             - { name: tmp, mountPath: /tmp }
       volumes:
+        - name: logs
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
         - name: tmp
-          emptyDir: {}
+          emptyDir: { medium: Memory, sizeLimit: 64Mi }
   volumeClaimTemplates:
     - metadata:
         name: data
         labels:
           app.kubernetes.io/name: industrial-cognition
-          app.kubernetes.io/component: minio
       spec:
         accessModes: ["ReadWriteOnce"]
-        # Omitted on purpose = use the cluster's default StorageClass. storageClassName: ""
-        # means NO class, which disables dynamic provisioning and leaves the claim
-        # Pending forever on FailedBinding. Overlays that need an explicit class add
-        # the field (k8s/overlays/prod/patches/*-storage-class.yaml).
+        # Omitted on purpose = use the cluster's default StorageClass.
         resources:
           requests:
             storage: 100Gi
 ---
-# Creates the `frames` and `results` buckets that the application writes to.
-# Idempotent: `mc mb --ignore-existing`.
+# Creates the buckets the pipeline would write to. Idempotent - `mb --ignore-existing`
+# reports "already exists and matches the request" - so re-applying the overlay is safe.
+#
+# It reuses the RustFS image because that image ships its own S3 client, `rc` (`mc`'s
+# successor), so no second registry dependency is added: the same digest that runs the
+# server also runs the bucket setup.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: minio-bucket-init
-  namespace: cogni-ns
   labels:
     app.kubernetes.io/name: industrial-cognition
     app.kubernetes.io/component: minio
-    app.kubernetes.io/part-of: industrial-cognition
 spec:
-  backoffLimit: 10
-  ttlSecondsAfterFinished: 86400
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
         app.kubernetes.io/name: industrial-cognition
-        app.kubernetes.io/component: minio-bucket-init
+        app.kubernetes.io/component: minio
     spec:
-      restartPolicy: OnFailure
-      serviceAccountName: data-services
-      automountServiceAccountToken: false
+      restartPolicy: Never
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
-        - name: mc
-          # Same image as the server: it is the only pullable source of the
-          # `mc` client, and `mc` is already on PATH
-          # (/opt/bitnami/minio-client/bin/mc).
-          image: bitnamilegacy/minio:latest
+        - name: create-buckets
+          image: rustfs/rustfs:latest@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
-              # `mc` persists its alias config under $HOME/.mc, which is not
-              # writable here (readOnlyRootFilesystem + a non-root UID). Without
-              # this, every call fails with
-              # `Unable to save new mc config. open /.mc/...: read-only file system`
-              # inside the retry loop, and the Job never completes.
-              export MC_CONFIG_DIR=/tmp/mc
-              mkdir -p "$MC_CONFIG_DIR"
-              until mc alias set local http://minio:9000 "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"; do
-                echo "waiting for minio..."; sleep 5
+              export RC_CONFIG_DIR=/tmp/rc
+              for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                if rc alias set cogni "$ENDPOINT" "$ACCESS_KEY" "$SECRET_KEY" >/dev/null 2>&1; then
+                  break
+                fi
+                echo "waiting for object storage (attempt $attempt)"
+                sleep 3
               done
-              for bucket in "$MINIO_BUCKET_FRAMES" "$MINIO_BUCKET_RESULTS"; do
-                mc mb --ignore-existing "local/${bucket}"
-                mc version enable "local/${bucket}" || true
+              for bucket in frames results; do
+                rc mb --ignore-existing "cogni/$bucket"
               done
-              mc ls local
-          envFrom:
-            - configMapRef:
-                name: industrial-cognition-config
           env:
-            - name: MINIO_ACCESS_KEY
+            - name: ENDPOINT
+              value: "http://minio:9000"
+            - name: ACCESS_KEY
               valueFrom:
                 secretKeyRef: { name: industrial-cognition-secrets, key: MINIO_ACCESS_KEY }
-            - name: MINIO_SECRET_KEY
+            - name: SECRET_KEY
               valueFrom:
                 secretKeyRef: { name: industrial-cognition-secrets, key: MINIO_SECRET_KEY }
           resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 500m
-              memory: 256Mi
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
           securityContext:
             allowPrivilegeEscalation: false
-            privileged: false
             readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
+            capabilities: { drop: ["ALL"] }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir: { medium: Memory, sizeLimit: 32Mi }

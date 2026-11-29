@@ -512,7 +512,11 @@ def test_prod_overlay_enables_the_full_topology() -> None:
     for component in ("prometheus", "grafana", "loki", "alloy"):
         assert by_component(rendered, component), f"prod is missing {component}"
     minio = by_component(rendered, "minio")
-    assert minio.document["spec"]["replicas"] == 4, "prod MinIO is a 4-drive cluster"
+    assert minio.document["spec"]["replicas"] == 1, (
+        "the object store is one RustFS pod on one drive in every overlay: its "
+        "erasure-code layout needs one drive per physical disk, which a single-node "
+        "cluster cannot provide (doc/object-storage.md §3)"
+    )
 
 
 def test_monitoring_ingress_paths_are_added_by_the_component() -> None:

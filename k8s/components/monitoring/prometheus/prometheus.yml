@@ -31,10 +31,13 @@
 # The application endpoints are implemented as of Stage 3 "Observability
 # Integration" (`doc/observability.md`): the API serves `/metrics` on its own port,
 # the vision worker serves `/metrics` on 9100 from its Celery main process, and Redis
-# gets an exporter because it speaks RESP rather than HTTP. The static `redis` and
-# `minio` jobs below are therefore enabled; everything that carries a
+# gets an exporter because it speaks RESP rather than HTTP. The static `redis` job
+# below is therefore enabled; everything that carries a
 # `prometheus.io/scrape` annotation is discovered by `kubernetes-pods` and needs no
 # entry here.
+#
+# Object storage is the exception: RustFS authenticates `/metrics`, so there is no
+# scrape job for it at all (see the note at the end of this file).
 #
 # Neither `kubernetes_sd_configs` nor `honor_labels` reference a CRD, so a plain
 # Prometheus server is enough - no Prometheus Operator is required.
@@ -125,14 +128,12 @@ scrape_configs:
         labels:
           component: redis
 
-  # MinIO's cluster metrics. Its pod annotation points at the same endpoint, but a
-  # static target here survives a Service rename and makes the intent explicit.
-  - job_name: minio
-    metrics_path: /minio/v2/metrics/cluster
-    static_configs:
-      - targets: ["minio:9000"]
-        labels:
-          component: minio
+  # Object storage is deliberately NOT scraped. The store is RustFS now and its
+  # `/metrics` on 9000 answers 403: cluster metrics require a credential this
+  # Prometheus does not have, and a target that can only ever be DOWN is worse than
+  # no target. RustFS pushes metrics over OTLP instead
+  # (`RUSTFS_OBS_METRIC_ENDPOINT`, `RUSTFS_OBS_METRICS_EXPORT_ENABLED`), which is a
+  # different pipeline - see doc/object-storage.md §5.
 
   # The vision worker is scraped by `kubernetes-pods` through its pod annotation
   # (`prometheus.io/port: "9100"`), not here: a static target would pin one replica

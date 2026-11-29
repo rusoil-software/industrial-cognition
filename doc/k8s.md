@@ -124,45 +124,45 @@ there, and only `k8s/overlays/dev/patches/robot-sim.yaml` turns the bridge on an
 opens a socket to it. Its probes are **TCP**, not HTTP, because an HTTP probe would get an
 exception PDU back and read as a liveness failure.
 
-### Object storage (S3): why the image is not `minio/minio`
+### Object storage (S3): RustFS, one pod, one drive
 
 `minio/minio` and `minio/mc` **no longer resolve** on Docker Hub or Quay. Verified with
-`docker manifest inspect`: both are `MISSING`, while `docker.io/library/alpine`, `redis:7-alpine`,
-`postgres:15-alpine` and `rabbitmq:3.13-management-alpine` all resolve — so it is the upstream repository
-disappearing, not the network, a rate limit or a wrong tag.
+`docker manifest inspect`: both answer `denied: requested access to the resource is denied`
+(or `no such manifest` on Quay), while `alpine`, `redis`, `postgres`, `rabbitmq`,
+`prometheus` and `rustfs/rustfs` resolve from the same machine — so it is the upstream
+repository disappearing, not the network, a rate limit or a wrong tag.
 
-The base manifest therefore uses the only pullable image found, `bitnamilegacy/minio:latest`, which ships both
-the server (`/opt/bitnami/minio/bin/minio`) and the client (`/opt/bitnami/minio-client/bin/mc`, already on
-`PATH`). That single image covers the StatefulSet *and* the `minio-bucket-init` Job. Two details are
-load-bearing:
+The store is therefore **RustFS** (Apache-2.0, same S3 API, same 9000/9001 ports). The
+evaluation and the rejected alternatives are in `doc/object-storage.md`; the operational
+consequences are these:
 
-* The volume set must be a **positional argv**, not only `MINIO_VOLUMES`. `minio server` with no positional
-  volume argument fails with `FATAL Invalid command line arguments: use path style endpoint for single node
-  setup`, regardless of `MINIO_VOLUMES`. The manifest passes `"$(MINIO_VOLUMES)"` so the kubelet expands the
-  same variable the distributed (base) and single-node (dev overlay) forms both set.
-* The `mc` container must set `MC_CONFIG_DIR` to a writable path. `mc` persists alias state under `$HOME/.mc`,
-  which is read-only under `readOnlyRootFilesystem` + a non-root UID, producing
-  `Unable to save new mc config. open /.mc/...: read-only file system` on a loop and a Job that never
-  completes.
+* **One pod, one drive, no parity.** RustFS refuses an erasure-code volume set whose
+  endpoints resolve to the same physical disk, and every PVC on a single-node cluster
+  does. It offers `RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true`, which would make the redundancy
+  cosmetic — not shipped. Startup logs `automatic storage class has no parity`, which is
+  the truth about this deployment.
+* **The bucket-init Job reuses the same image.** RustFS ships `rc` (`mc`'s successor), so
+  `minio-bucket-init` needs no second registry dependency. It must set `RC_CONFIG_DIR` to
+  a writable path: `rc` persists alias state under `$HOME/.mc`, which is read-only under
+  `readOnlyRootFilesystem` + a non-root UID, and the Job then loop-restarts on
+  `Unable to save new rc config`.
+* **The server needs a writable log directory even with stdout logging on.** With
+  `RUSTFS_OBS_LOG_STDOUT_ENABLED=true` but no writable `/logs`, it exits with
+  `[FATAL] Observability initialization failed: I/O error: Read-only file system`. The
+  manifest mounts an `emptyDir` there so `kubectl logs` still carries everything.
+* **No scrape target.** `/metrics` on 9000 answers 403 (cluster metrics need a
+  credential), so the pod annotation and the static `minio` Prometheus job were removed
+  rather than shipped as an always-DOWN target; OTLP is the supported path
+  (`doc/object-storage.md` §5).
 
-> **Tracked issue — storage backend choice.** MinIO is no longer a safe dependency: the public images were
-> withdrawn, and `bitnamilegacy/*` is an explicitly unmaintained archive repository, so the fallback is a
-> stopgap, not a target. The application only needs an **S3-compatible API** (`MINIO_ENDPOINT`,
-> `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET_FRAMES`, `MINIO_BUCKET_RESULTS` in
-> `k8s/base/app-config.yaml`), so the decision is deliberately deferred until the MVP runs end to end.
->
-> Candidates to evaluate, in the order they seem worth a spike:
->
-> | Option | Why it is interesting |
-> | --- | --- |
-> | **SeaweedFS** | Mature, Apache-2.0, S3 gateway, runs happily in a single small pod, large contributor base. |
-> | **Garage** | Lightweight, geo-distributed by design, S3 API, single static Rust binary; good fit for an on-prem industrial server. |
-> | **RustFS** | Newer Rust S3 implementation; check project maturity/licence and operational track record first. |
-> | **Ceph (RADOS Gateway)** | The heavyweight, fully-featured answer; a large operational commitment for one industrial server. |
-> | **Versity Gateway** | S3 front-end over existing filesystem/tape; relevant only if the site already standardises on Versity. |
->
-> Whichever is chosen, only `k8s/base/statefulset-minio.yaml`, the bucket-init Job and the credentials keys
-> need to change — no application code, because the contract is S3 and the endpoint is configuration.
+The Service is still named `minio`, on the same ports with the same `MINIO_*` credential
+keys, because that is the contract the application config and the NetworkPolicies already
+use. The name is historical; the implementation behind it is RustFS, and the manifest's
+header says so.
+
+> **Still tracked — erasure coding and object-store metrics.** Distributed storage needs
+> one drive per physical disk on a multi-disk host, which no current overlay has, and
+> metrics need an OTLP collector. Both are Stage 4 entries in `doc/tasklist.md`.
 
 ### RabbitMQ clustering
 

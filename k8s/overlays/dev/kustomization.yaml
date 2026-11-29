@@ -53,9 +53,6 @@ images:
     newTag: dev
 
 patches:
-  # Single-server MinIO: the base is a 4-drive distributed cluster.
-  - target: { kind: StatefulSet, name: minio }
-    path: patches/minio-single.yaml
   # Small volumes so the overlay fits on a laptop disk.
   - target: { kind: StatefulSet, name: postgres }
     path: patches/postgres-storage-size.yaml

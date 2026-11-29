@@ -167,6 +167,29 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
 - **Discovery does not sweep subnets**; candidates come from `ROBOT_DISCOVERY_HOSTS`. A silent network
   scan in an industrial VLAN is not a feature.
 
+## Object storage is RustFS, one pod, one drive (2026-11-29)
+
+`minio/minio` and `minio/mc` no longer resolve on Docker Hub or Quay, so
+`k8s/base/statefulset-minio.yaml` runs **RustFS** (Apache-2.0, same S3 API, same 9000/9001 ports,
+same Service name and `MINIO_*` secret keys — no application code changed).
+
+- **One drive, no parity, on purpose.** RustFS refuses an erasure-code volume set whose endpoints
+  resolve to the same physical disk, which is every PVC on a single-node cluster. It offers
+  `RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true`; shipping that would make the redundancy cosmetic. Startup
+  logs `storage class has no parity` and that is the truth about this deployment. Do not "fix" it by
+  adding drives to one pod.
+- **`minio-bucket-init` uses the RustFS image's `rc`**, not `mc`, and must set `RC_CONFIG_DIR` to a
+  writable path or it loop-restarts on `Unable to save new rc config`.
+- **The server needs a writable `/logs` even with stdout logging on**, otherwise it exits with
+  `[FATAL] Observability initialization failed: I/O error: Read-only file system`.
+- **No Prometheus scrape job for object storage**: `/metrics` answers 403 without a credential, and an
+  always-DOWN target is worse than none. OTLP is the supported path.
+- **Swapping a store in place: wipe the volume.** `local-path` names the directory after the *claim*
+  (`/tmp/hostpath-provisioner/<ns>/data-minio-0`), so a recreated PVC re-binds the same directory and
+  inherits the previous server's UID — the first `PUT` then fails with `File access denied`. Delete the
+  claim **and** the `Released` PersistentVolume before re-applying. Details in
+  `doc/object-storage.md` §6.1.
+
 ## Repo conventions
 
 - `doc/conventions.md` mandates documentation-first: doc in `doc/`, then code.
