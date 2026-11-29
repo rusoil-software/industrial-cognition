@@ -130,6 +130,21 @@ there, and only `k8s/overlays/dev/patches/robot-sim.yaml` turns the bridge on an
 opens a socket to it. Its probes are **TCP**, not HTTP, because an HTTP probe would get an
 exception PDU back and read as a liveness failure.
 
+### The publication block (`40100`-`40199`)
+
+`k8s/base/app-config.yaml` sets the block layout a PLC reads (`doc/modbus-block.md`):
+`ROBOT_BLOCK_REGISTER=40100`, `ROBOT_BLOCK_RECORD_REGISTER=40110`,
+`ROBOT_BLOCK_TRIGGER_REGISTER=40199`, `ROBOT_BLOCK_SLOTS=8` and
+`ROBOT_BLOCK_PUBLISH=1`. The last one is the only surprising default: the block is
+published **whether or not the link is armed**, because arming decides whether the arm
+may move, while the block is the answer stream a PLC polls for its own logic. Set
+`ROBOT_BLOCK_PUBLISH=0` to keep the legacy `40001`/`40003` pair and stop the block.
+
+`ROBOT_CAMERA_HEIGHT_MM` and `ROBOT_CAMERA_FOV_DEGREES` seed the projection on a fresh
+install. They are not the source of truth: the operator sets both in the console, which
+stores them in `system_metadata`, so a chart value can never silently override a
+measured cell. The values only matter for the first run after `minikube delete`.
+
 ### Object storage (S3): RustFS, one pod, one drive
 
 `minio/minio` and `minio/mc` **no longer resolve** on Docker Hub or Quay. Verified with

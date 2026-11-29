@@ -85,11 +85,16 @@ class SimulatedController:
     a wrong ``RobotMapping`` produces on day one.
     """
 
-    window: int = 10000
+    window: int = 40200
     #: Addresses above ``window`` that exist anyway. The ``RobotMapping`` defaults write
     #: to 40001/40003, and a 4xxxx reference is a *document* convention, not an address
     #: every controller agrees on - so the simulator accepts both readings and lets the
     #: mapping decision be confirmed against hardware later.
+    #:
+    #: The window starts at 40200 rather than 10000 because the publication block lives
+    #: at 40100-40199 (`doc/modbus-block.md` §2): a 10000-register window answers every
+    #: block write with exception 0x02, which looks exactly like a wrong register map on
+    #: a real controller and wasted an afternoon once.
     extra_addresses: tuple[int, ...] = (40001, 40002, 40003)
     registers: dict[int, int] = field(default_factory=dict)
     writes: list[tuple[float, int, tuple[int, ...]]] = field(default_factory=list)

@@ -1,4 +1,4 @@
-# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+﻿# Copyright (c), The Rusoil Software Development Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -87,7 +87,7 @@ def test_an_unmapped_address_is_refused_with_an_exception_pdu(
     service = make_service(server)
     try:
         with pytest.raises(ModbusDeviceException) as caught:
-            service.read_register(20000)
+            service.read_register(45000)
         assert caught.value.exception_code == 2
     finally:
         service.close()
@@ -97,7 +97,7 @@ def test_a_write_outside_the_window_is_refused(server: SimulatorServer) -> None:
     service = make_service(server)
     try:
         with pytest.raises(ModbusDeviceException):
-            service.write_register(20000, 1)
+            service.write_register(45000, 1)
     finally:
         service.close()
 
@@ -147,3 +147,4 @@ def test_two_clients_are_served_in_turn(server: SimulatorServer) -> None:
     finally:
         first.close()
         second.close()
+

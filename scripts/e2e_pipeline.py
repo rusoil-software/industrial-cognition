@@ -542,6 +542,53 @@ def check_visuals_robot_api(run: Run, session: httpx.Client) -> None:
             and list(readback.get("xy") or []) == [expected, expected],
             f"xy={readback.get('xy')} expected={[expected, expected]} trigger={readback.get('trigger')}",
         )
+
+        # The v2 publication block: a controller reads 40100-40199, so the layout the
+        # service reports is part of the contract (doc/modbus-block.md §2).
+        status = _json_or_none(session.get("/robot"))
+        status = status if isinstance(status, dict) else {}
+        block = status.get("block") or {}
+        layout_ok = (
+            block.get("publish") is True
+            and block.get("block_register") == 40100
+            and block.get("record_register") == 40110
+            and block.get("trigger_register") == 40199
+            and int(block.get("slots") or 0) >= 1
+        )
+        run.record(
+            "the publication block is advertised at 40100",
+            layout_ok,
+            json.dumps(
+                {
+                    "publish": block.get("publish"),
+                    "registers": [
+                        block.get("block_register"),
+                        block.get("record_register"),
+                        block.get("trigger_register"),
+                    ],
+                    "slots": block.get("slots"),
+                }
+            )[:200],
+        )
+        geometry = block.get("geometry") or {}
+        floor = float(block.get("floor_width_mm") or 0.0)
+        run.record(
+            "the camera geometry is in force",
+            float(geometry.get("height_mm") or 0.0) > 0.0 and floor > 0.0,
+            json.dumps(
+                {
+                    "height_mm": geometry.get("height_mm"),
+                    "fov_degrees": geometry.get("fov_degrees"),
+                    "floor_width_mm": block.get("floor_width_mm"),
+                    "source": geometry.get("source"),
+                }
+            )[:200],
+        )
+        run.record(
+            "the class map names the object types it can publish",
+            isinstance(block.get("classes"), (dict, list)) and len(block.get("classes") or []) > 0,
+            json.dumps(block.get("classes"))[:160],
+        )
     finally:
         disarmed = _json_or_none(session.post("/robot/arm", json={"armed": False}))
         run.record(

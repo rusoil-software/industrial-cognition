@@ -173,6 +173,55 @@ def robot_set_armed(armed: bool) -> bool:
     return get_robot_bridge().set_armed(armed)
 
 
+def robot_set_geometry(geometry: Any) -> Any:
+    """Apply a measured camera geometry to the live bridge.
+
+    Called by `PUT /settings/camera` after the value is persisted, so the running
+    publication stream starts using it on the next frame without a restart.
+    """
+    return get_robot_bridge().set_geometry(geometry)
+
+
+def robot_geometry() -> Any:
+    """The geometry the running bridge is using right now.
+
+    Distinct from `GET /settings/camera`: that reads the *stored* value, this reads
+    the *effective* one, which is what a test after a failed save needs to see.
+    """
+    return get_robot_bridge().geometry
+
+
+def load_stored_geometry() -> None:
+    """Apply the persisted camera geometry to the bridge at startup.
+
+    Never raises: a database that is not ready yet leaves the defaults in force,
+    and the publication stream keeps running - the same policy `get_robot_bridge`
+    applies to the link itself.
+    """
+    try:
+        from src.api.settings import service
+        from src.api.storage.database import make_session_factory
+
+        session = make_session_factory()()
+        try:
+            geometry, source = service.read_geometry(session)
+        finally:
+            session.close()
+        robot_set_geometry(geometry)
+        logger.info(
+            "camera geometry from %s storage: height %.0f mm, %.1f deg, floor %.0f mm",
+            source,
+            geometry.height_mm,
+            geometry.fov_degrees,
+            geometry.floor_width_mm(),
+        )
+    except Exception:  # noqa: BLE001 - a missing row is not a reason not to serve
+        logger.warning(
+            "could not load the stored camera geometry; publishing with the defaults",
+            exc_info=True,
+        )
+
+
 def robot_test_move(
     x_norm: float = 0.5,
     y_norm: float = 0.5,

@@ -22,11 +22,24 @@ than a bridge that reports why it is not moving anything.
 
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
+
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from src.robot.block import (
+    BLOCK_MAGIC,
+    BLOCK_VERSION,
+    HEADER_FLAG_ANY,
+    HEADER_FLAG_STALE,
+    HEADER_REGISTERS,
+    RECORD_REGISTERS,
+    decode_block,
+)
 from src.robot.bridge import RobotBridge, RobotTarget, discover_device
+from src.robot.geometry import CameraGeometry, DEFAULT_GEOMETRY
 from src.robot.integration_manager import RobotMapping
 from src.robot.service import ModbusService
 from src.robot.simulator import SimulatorServer
@@ -84,8 +97,16 @@ def bridge_for(
     enabled: bool = True,
     dry_run: bool = False,
     clock: FakeClock | None = None,
+    publish_block: bool = False,
     **kwargs,
 ) -> RobotBridge:
+    """A bridge against the live simulator.
+
+    `publish_block` defaults to False here even though the service default is on:
+    the arm tests are about the *move* registers, and having three block writes in
+    the trace of every one of them hides what they are asserting. The block has its
+    own tests below, which switch it on.
+    """
     service = ModbusService(
         TcpTransport(host=server.host, port=server.port, timeout=2.0),
         retries=0,
@@ -98,6 +119,7 @@ def bridge_for(
         service=service,
         target=RobotTarget(host=server.host, port=server.port),
         clock=clock or FakeClock(),
+        publish_block=publish_block,
         **kwargs,
     )
 
@@ -286,7 +308,15 @@ def test_disarming_forgets_the_last_target(server: SimulatorServer) -> None:
 # --------------------------------------------------------------------------- #
 # Failure policy
 # --------------------------------------------------------------------------- #
-def test_a_dead_link_is_reported_once_and_then_backed_off(server: SimulatorServer) -> None:
+def test_a_controller_that_comes_back_is_reconnected_without_a_restart(
+    server: SimulatorServer,
+) -> None:
+    """A power-cycled controller must not need the service restarted.
+
+    The socket under the bridge dies when the controller reboots; the next frame
+    has to notice that and re-open, or the PLC stops receiving answers until
+    somebody restarts the API — the failure mode this test exists to prevent.
+    """
     clock = FakeClock()
     service = ModbusService(
         TcpTransport(host=server.host, port=server.port, timeout=2.0),
@@ -299,11 +329,36 @@ def test_a_dead_link_is_reported_once_and_then_backed_off(server: SimulatorServe
         service=service,
         target=RobotTarget(host=server.host, port=server.port),
         clock=clock,
+    )
+    bridge.set_armed(True)
+    assert bridge.on_result(payload([detection(0.2, 0.2)]))["executed"] is True
+
+    service.close()  # the socket dies, the simulator does not
+    clock.advance(0.1)
+
+    again = bridge.on_result(payload([detection(0.4, 0.4)]))
+    assert again["executed"] is True
+    assert bridge.status()["link"]["connected"] is True
+
+
+def test_a_controller_that_never_answers_backs_off(monkeypatch) -> None:
+    """Nothing listening: every frame fails, then the bridge stops hammering."""
+    clock = FakeClock()
+    # A port that was closed a moment ago: connecting cannot succeed.
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+
+    monkeypatch.setenv("MODBUS_TIMEOUT_SECONDS", "0.2")
+    bridge = RobotBridge(
+        enabled=True,
+        target=RobotTarget(host="127.0.0.1", port=dead_port),
+        clock=clock,
         max_consecutive_failures=2,
         backoff_seconds=30.0,
     )
     bridge.set_armed(True)
-    service.close()  # the controller goes away mid-shift
 
     first = bridge.on_result(payload([detection(0.2, 0.2)]))
     assert first["executed"] is False
@@ -312,7 +367,7 @@ def test_a_dead_link_is_reported_once_and_then_backed_off(server: SimulatorServe
     assert second["executed"] is False
 
     status = bridge.status()
-    assert status["counters"]["failed"] >= 1
+    assert status["counters"]["failed"] >= 2
     assert status["link"]["in_backoff"] is True
     third = bridge.on_result(payload([detection(0.6, 0.6)]))
     assert third["reason"] == "BACKOFF"
@@ -358,3 +413,142 @@ def test_a_test_move_is_not_blocked_by_the_type_filter(server: SimulatorServer) 
 
     assert result["executed"] is True, result
     assert result["verified"] is True
+
+# --------------------------------------------------------------------------- #
+# The publication block
+# --------------------------------------------------------------------------- #
+def read_block(server: SimulatorServer, bridge: RobotBridge) -> dict:
+    """Read the block back through the same decoder the e2e script uses."""
+    layout = bridge._layout
+    values = server.controller.snapshot()
+    header = [
+        values.get(address, 0)
+        for address in range(
+            layout.block_register, layout.block_register + HEADER_REGISTERS
+        )
+    ]
+    records = [
+        values.get(address, 0)
+        for address in range(
+            layout.record_register,
+            layout.record_register + layout.slots * RECORD_REGISTERS,
+        )
+    ]
+    return decode_block(header, records)
+
+
+def test_an_unarmed_bridge_still_publishes_the_block(server: SimulatorServer) -> None:
+    """Arming governs motion; the block is the answer stream and always goes out."""
+    bridge = bridge_for(server, publish_block=True)
+    outcome = bridge.on_result(payload())
+    assert outcome["executed"] is False
+    assert outcome["reason"] == "NOT_ARMED"
+
+    decoded = read_block(server, bridge)
+    assert decoded["magic"] == BLOCK_MAGIC
+    assert decoded["version"] == BLOCK_VERSION
+    assert decoded["count"] == 1
+    assert decoded["records"][0]["object_type"] == "metal_sheet"
+
+
+def test_the_block_reaches_the_trigger_register(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True)
+    bridge.on_result(payload())
+    values = server.controller.snapshot()
+    assert values[bridge._layout.trigger_register] == bridge._layout.trigger_value
+
+
+def test_the_move_registers_stay_untouched_while_unarmed(server: SimulatorServer) -> None:
+    """The block must not be mistaken for a move request."""
+    mapping = RobotMapping()
+    bridge = bridge_for(server, publish_block=True, mapping=mapping)
+    bridge.on_result(payload())
+    values = server.controller.snapshot()
+    assert values.get(mapping.xy_register, 0) == 0
+    assert values.get(mapping.trigger_register, 0) == 0
+
+
+def test_the_block_carries_floor_millimetres(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True, geometry=DEFAULT_GEOMETRY)
+    bridge.on_result(payload([detection(0.50, 0.50)]))
+
+    record = read_block(server, bridge)["records"][0]
+    floor = DEFAULT_GEOMETRY.floor_width_mm()
+    assert record["x_mm"] == round(0.5 * floor)
+    assert record["width_mm"] == round(0.10 * floor)
+    assert record["confidence"] == pytest.approx(0.90, abs=1e-4)
+
+
+def test_a_taller_camera_moves_the_numbers(server: SimulatorServer) -> None:
+    """The whole point of the setting: same pixels, different millimetres."""
+    short = bridge_for(server, publish_block=True)
+    short.on_result(payload([detection(0.5, 0.5)]))
+    short_x = read_block(server, short)["records"][0]["x_mm"]
+
+    tall = bridge_for(
+        server, publish_block=True, geometry=CameraGeometry(height_mm=5000.0)
+    )
+    tall.on_result(payload([detection(0.5, 0.5)]))
+    tall_x = read_block(server, tall)["records"][0]["x_mm"]
+
+    assert tall_x == pytest.approx(2 * short_x, rel=0.01)
+
+
+def test_a_stale_frame_is_flagged_rather_than_withheld(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True)
+    old = datetime.now(timezone.utc) - timedelta(seconds=10)
+    bridge.on_result(
+        SimpleNamespace(
+            processed_timestamp=old,
+            age_seconds=0.0,
+            detections=[detection(0.5, 0.5)],
+        )
+    )
+    decoded = read_block(server, bridge)
+    assert decoded["stale"] is True
+    assert decoded["flags"] & HEADER_FLAG_STALE
+
+
+def test_an_empty_frame_publishes_an_empty_block(server: SimulatorServer) -> None:
+    """A PLC must be able to tell "nothing there" from "nothing sent"."""
+    bridge = bridge_for(server, publish_block=True)
+    bridge.on_result(payload([]))
+    decoded = read_block(server, bridge)
+    assert decoded["count"] == 0
+    assert not decoded["flags"] & HEADER_FLAG_ANY
+
+
+def test_publication_can_be_switched_off(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=False)
+    bridge.on_result(payload())
+    assert server.controller.writes == []
+
+
+def test_every_published_frame_advances_the_sequence(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True)
+    sequences = []
+    for _ in range(3):
+        bridge.on_result(payload())
+        sequences.append(read_block(server, bridge)["sequence"])
+    assert sequences == sorted(sequences)
+    assert sequences[0] != sequences[-1]
+
+
+def test_status_reports_the_block_configuration(server: SimulatorServer) -> None:
+    bridge = bridge_for(server, publish_block=True)
+    bridge.on_result(payload())
+    status = bridge.status()
+    block = status["block"]
+    assert block["block_register"] == bridge._layout.block_register
+    assert status["counters"]["published"] >= 1
+    assert block["geometry"]["height_mm"] == DEFAULT_GEOMETRY.height_mm
+
+
+def test_a_disabled_bridge_publishes_nothing(server: SimulatorServer) -> None:
+    """Disabled means no socket at all, block included."""
+    bridge = bridge_for(server, enabled=False, publish_block=True)
+    assert bridge.on_result(payload())["reason"] == "DISABLED"
+    assert server.controller.writes == []
+
+
+

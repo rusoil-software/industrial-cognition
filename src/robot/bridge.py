@@ -43,14 +43,24 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
+from src.robot.block import (
+    HEADER_REGISTERS,
+    RECORD_REGISTERS,
+    BlockLayout,
+    build_block,
+    decode_block,
+    record_from_detection,
+)
+from src.robot.classes import known_classes
 from src.robot.exceptions import (
     ModbusDeviceException,
     RobotError,
     RobotNotConnectedError,
 )
+from src.robot.geometry import CameraGeometry, DEFAULT_GEOMETRY, geometry_from_mapping
 from src.robot.integration_manager import RobotCommandManager, RobotMapping
 from src.robot.service import ModbusService
 from src.robot.simulator import SIMULATOR_MAGIC
@@ -67,6 +77,23 @@ DEFAULT_DISCOVERY_HOSTS = "modbus-sim,localhost,127.0.0.1,host.docker.internal"
 
 def _truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _int_env(name: str, default: int) -> int:
+    """Read an integer setting, falling back rather than refusing to start.
+
+    A typo in a ConfigMap must not take the publication stream down: the default
+    is valid by construction, and the warning names the variable so the typo is
+    findable from the log.
+    """
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        logger.warning("%s=%r is not an integer; using %s", name, raw, default)
+        return default
 
 
 @dataclass(frozen=True)
@@ -95,6 +122,10 @@ class _Counters:
     skipped_unarmed: int = 0
     skipped_duplicate: int = 0
     skipped_backoff: int = 0
+    #: Frames whose publication block was written, armed or not.
+    published: int = 0
+    #: Objects that did not fit `ROBOT_BLOCK_SLOTS` in the frame just published.
+    skipped_capacity: int = 0
 
     def to_dict(self) -> dict[str, int]:
         return {
@@ -105,6 +136,8 @@ class _Counters:
             "skipped_unarmed": self.skipped_unarmed,
             "skipped_duplicate": self.skipped_duplicate,
             "skipped_backoff": self.skipped_backoff,
+            "published": self.published,
+            "skipped_capacity": self.skipped_capacity,
         }
 
 
@@ -180,6 +213,9 @@ class RobotBridge:
         heartbeat_seconds: Optional[float] = None,
         max_consecutive_failures: int = 3,
         backoff_seconds: Optional[float] = None,
+        geometry: Optional[CameraGeometry] = None,
+        layout: Optional[BlockLayout] = None,
+        publish_block: Optional[bool] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._enabled = _truthy(os.getenv("ROBOT_ENABLED")) if enabled is None else bool(enabled)
@@ -221,6 +257,24 @@ class RobotBridge:
         self._last_written: Optional[tuple[float, int, int]] = None
         self._last_sent_at = 0.0
         self._link_error: Optional[str] = None
+
+        # Publication block (`doc/modbus-block.md`). Independent of the arming state:
+        # arming decides whether the arm may move, the block is the answer stream.
+        self._publish_block = (
+            _truthy(os.getenv("ROBOT_BLOCK_PUBLISH", "1"))
+            if publish_block is None
+            else bool(publish_block)
+        )
+        self._layout = layout or BlockLayout(
+            block_register=_int_env("ROBOT_BLOCK_REGISTER", 40100),
+            record_register=_int_env("ROBOT_BLOCK_RECORD_REGISTER", 40110),
+            trigger_register=_int_env("ROBOT_BLOCK_TRIGGER_REGISTER", 40199),
+            trigger_value=_int_env("ROBOT_BLOCK_TRIGGER_VALUE", 1),
+            slots=_int_env("ROBOT_BLOCK_SLOTS", 8),
+        )
+        self._geometry = geometry or DEFAULT_GEOMETRY
+        self._sequence = 0
+        self._last_published_at = 0.0
 
         if service is not None:
             self._manager = RobotCommandManager(service, self._mapping, dry_run=self._dry_run)
@@ -328,6 +382,116 @@ class RobotBridge:
             self._backoff_until = 0.0
         return self._connect()
 
+    # -- the publication block ---------------------------------------------
+    @property
+    def geometry(self) -> CameraGeometry:
+        """The projection currently used to turn pixels into millimetres."""
+        with self._lock:
+            return self._geometry
+
+    def set_geometry(self, geometry: CameraGeometry) -> CameraGeometry:
+        """Replace the camera geometry. Returns what is in force afterwards.
+
+        Takes effect on the next published frame, so an operator correcting the
+        measured height does not have to wait for a restart - and a bad value is
+        rejected by `CameraGeometry` before it can reach a register.
+        """
+        with self._lock:
+            self._geometry = geometry
+        logger.info(
+            "camera geometry set: height %.0f mm, %.1f deg, floor %.0f x %.0f mm "
+            "(frame %dx%d)",
+            geometry.height_mm,
+            geometry.fov_degrees,
+            geometry.floor_width_mm(),
+            geometry.floor_height_mm(),
+            geometry.frame_width_px,
+            geometry.frame_height_px,
+        )
+        return geometry
+
+    def _payload_is_stale(self, payload: Any) -> bool:
+        timestamp = getattr(payload, "processed_timestamp", None)
+        if not isinstance(timestamp, datetime):
+            return False
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - timestamp).total_seconds()
+        return age > self._mapping.stale_after_seconds
+
+    def _publish(self, payload: Any, now: float) -> dict[str, Any]:
+        """Encode every detection in the frame and write the block.
+
+        Not filtered by `allowed_types`: that list decides what the *arm* may move
+        for, while the block is the answer the PLC reasons about - a person the arm
+        must ignore is still something the controller should see.
+        """
+        assert self._service is not None
+        detections = list(getattr(payload, "detections", None) or [])
+        stale = self._payload_is_stale(payload)
+        workspace = (self._mapping.workspace_x_mm, self._mapping.workspace_y_mm)
+        geometry = self.geometry
+        records = [
+            record_from_detection(
+                detection, geometry, workspace=workspace, stale=stale
+            )
+            for detection in detections
+        ]
+        # Most confident first: when a frame holds more objects than slots, the ones
+        # that survive are the ones the model is surest about.
+        records.sort(key=lambda record: record.confidence, reverse=True)
+
+        block = build_block(
+            records,
+            sequence=self._sequence,
+            geometry=geometry,
+            layout=self._layout,
+            stale=stale,
+            dry_run=self._dry_run,
+        )
+
+        if self._dry_run:
+            with self._lock:
+                self._sequence = (self._sequence + 1) & 0xFFFF
+            return {
+                "written": False,
+                "reason": "DRY_RUN",
+                "count": len(records),
+                "sequence": block.header[2],
+            }
+
+        try:
+            for address, values in block.writes():
+                self._service.write_registers(address, values)
+        except RobotError as exc:
+            self._register_failure(exc)
+            return {"written": False, "reason": exc.code, "detail": exc.detail}
+
+        with self._lock:
+            self._counters.published += 1
+            self._counters.skipped_capacity += block.overflow
+            self._sequence = (self._sequence + 1) & 0xFFFF
+            self._last_published_at = now
+            self._last = {
+                "at": _utc_now(),
+                "reason": "OK",
+                "detail": "published",
+                "command": None,
+                "block": {
+                    "sequence": block.header[2],
+                    "count": block.header[3],
+                    "records": [record.to_dict() for record in records[: self._layout.slots]],
+                    "overflow": block.overflow,
+                },
+            }
+        return {
+            "written": True,
+            "reason": "OK",
+            "sequence": block.header[2],
+            "count": block.header[3],
+            "overflow": block.overflow,
+        }
+
     # -- the frame callback ------------------------------------------------
     def on_result(self, payload: Any) -> dict[str, Any]:
         """Offer one finished frame to the controller. Never raises.
@@ -343,16 +507,41 @@ class RobotBridge:
             with self._lock:
                 self._counters.skipped_disabled += 1
             return {"executed": False, "reason": "NOT_CONNECTED"}
-        if not self.armed:
-            with self._lock:
-                self._counters.skipped_unarmed += 1
-            return {"executed": False, "reason": "NOT_ARMED"}
 
         now = self._clock()
         if now < self._backoff_until:
             with self._lock:
                 self._counters.skipped_backoff += 1
             return {"executed": False, "reason": "BACKOFF"}
+
+        # A controller that restarted leaves the socket closed behind us (see
+        # `_register_failure`). Re-open it here rather than publishing into a dead
+        # pipe: one attempt per frame, and a failure is counted like any other.
+        service = self._service
+        if service is not None and not service.is_connected:
+            if not self._connect():
+                self._register_failure(
+                    RobotError(
+                        self._link_error or "the controller did not answer", code="COMM_ERROR"
+                    )
+                )
+                return {"executed": False, "reason": "NOT_CONNECTED"}
+
+        # The answer stream goes out whether or not the arm is armed: arming governs
+        # motion, the block is what the PLC reads to know what is in the cell.
+        published: Optional[dict[str, Any]] = None
+        if self._publish_block:
+            if self._min_interval > 0 and (now - self._last_published_at) < self._min_interval:
+                with self._lock:
+                    self._counters.skipped_duplicate += 1
+                published = {"written": False, "reason": "THROTTLED"}
+            else:
+                published = self._publish(payload, now)
+
+        if not self.armed:
+            with self._lock:
+                self._counters.skipped_unarmed += 1
+            return {"executed": False, "reason": "NOT_ARMED", "published": published}
 
         if self._min_interval > 0 and (now - self._last_sent_at) < self._min_interval:
             with self._lock:
@@ -383,12 +572,12 @@ class RobotBridge:
                     "detail": "no actionable target in this frame",
                     "command": None,
                 }
-            return {"executed": False, "reason": "NO_TARGET"}
+            return {"executed": False, "reason": "NO_TARGET", "published": published}
 
         if self._is_duplicate(command, now):
             with self._lock:
                 self._counters.skipped_duplicate += 1
-            return {"executed": False, "reason": "DUPLICATE"}
+            return {"executed": False, "reason": "DUPLICATE", "published": published}
 
         if self._dry_run:
             with self._lock:
@@ -399,7 +588,12 @@ class RobotBridge:
                     "command": command.to_dict(),
                 }
                 self._last_sent_at = now
-            return {"executed": False, "reason": "DRY_RUN", "command": command.to_dict()}
+            return {
+                "executed": False,
+                "reason": "DRY_RUN",
+                "command": command.to_dict(),
+                "published": published,
+            }
 
         try:
             for address, values in command.register_writes():
@@ -424,7 +618,12 @@ class RobotBridge:
                 "detail": "written",
                 "command": command.to_dict(),
             }
-        return {"executed": True, "reason": "OK", "command": command.to_dict()}
+        return {
+            "executed": True,
+            "reason": "OK",
+            "command": command.to_dict(),
+            "published": published,
+        }
 
     def _is_duplicate(self, command: Any, now: float) -> bool:
         with self._lock:
@@ -457,6 +656,17 @@ class RobotBridge:
                 "detail": exc.detail,
                 "command": None,
             }
+            service = self._service
+
+        # A COMM_ERROR is, in practice, a dead socket: the controller was power
+        # cycled, its container restarted, or the cable moved. Closing it here makes
+        # `is_connected` false, so the next frame re-opens the link instead of
+        # writing into a broken pipe until someone restarts the service.
+        if service is not None and exc.code == "COMM_ERROR":
+            try:
+                service.close()
+            except Exception:  # noqa: BLE001 - closing a broken link must not raise
+                logger.debug("closing the failed robot link raised", exc_info=True)
 
     # -- operations the operator can ask for -------------------------------
     def send_test_move(
@@ -489,12 +699,31 @@ class RobotBridge:
         except RobotError as exc:
             return {**result, "readback": {"error": exc.detail, "code": exc.code}}
 
+        # The block read is supplementary: a controller that only implements the move
+        # registers must still verify. Kept in its own try so an exception PDU on
+        # 40100 does not discard a read-back that already succeeded.
+        block_ok = False
+        try:
+            readback["block_header"] = self._service.read_registers(
+                self._layout.block_register, HEADER_REGISTERS
+            )
+            readback["block_records"] = self._service.read_registers(
+                self._layout.record_register,
+                self._layout.slots * RECORD_REGISTERS,
+            )
+            block = decode_block(readback["block_header"], readback["block_records"])
+            readback["block"] = block
+            block_ok = bool(block.get("version") == 2)
+        except (RobotError, ValueError) as exc:
+            readback["block_error"] = str(exc)
+
         expected_xy = [result["command"]["x_units"], result["command"]["y_units"]]
         matches = readback.get("xy") == expected_xy
         return {
             **result,
             "readback": readback,
             "verified": matches and readback.get("trigger") == self._mapping.trigger_value,
+            "verified_block": block_ok,
         }
 
     def _write_direct(self, payload: Any, allow_type: Optional[str] = None) -> dict[str, Any]:
@@ -593,6 +822,9 @@ class RobotBridge:
             armed = self._armed
             in_backoff = self._clock() < self._backoff_until
             target = self._target
+            geometry = self._geometry
+            sequence = self._sequence
+            publish = self._publish_block
         link: dict[str, Any] = {
             "transport": service.transport.describe() if service is not None else "not configured",
             "connected": bool(service is not None and service.is_connected),
@@ -611,6 +843,19 @@ class RobotBridge:
             "link": link,
             "counters": counters,
             "last": last,
+            "block": {
+                "publish": publish,
+                "sequence": sequence,
+                "block_register": self._layout.block_register,
+                "record_register": self._layout.record_register,
+                "trigger_register": self._layout.trigger_register,
+                "trigger_value": self._layout.trigger_value,
+                "slots": self._layout.slots,
+                "geometry": geometry.to_dict(),
+                "floor_width_mm": round(geometry.floor_width_mm(), 1),
+                "floor_height_mm": round(geometry.floor_height_mm(), 1),
+                "classes": known_classes(),
+            },
             "mapping": {
                 "xy_register": self._mapping.xy_register,
                 "trigger_register": self._mapping.trigger_register,

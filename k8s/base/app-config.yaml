@@ -225,6 +225,21 @@ data:
   ROBOT_MOVE_EPSILON_UNITS: "50"
   ROBOT_MIN_INTERVAL_SECONDS: "0.0"
   ROBOT_RETRY_BACKOFF_SECONDS: "5"
+  # The publication block (doc/modbus-block.md): a nine-register header at 40100, then
+  # one ten-register record per entity, then a trigger at 40199. Publishing is on by
+  # default because a controller reading the block is why the link exists; the legacy
+  # xy+trigger write (40001/40003) stays on so an older PLC keeps working.
+  ROBOT_BLOCK_PUBLISH: "1"
+  ROBOT_BLOCK_REGISTER: "40100"
+  ROBOT_BLOCK_RECORD_REGISTER: "40110"
+  ROBOT_BLOCK_TRIGGER_REGISTER: "40199"
+  ROBOT_BLOCK_TRIGGER_VALUE: "1"
+  ROBOT_BLOCK_SLOTS: "8"
+  # Camera height and field of view seed a fresh install (doc/modbus-block.md §4.1).
+  # Once an operator saves a value in the console it lives in the database, so these
+  # only matter for the first run and a `minikube delete`.
+  ROBOT_CAMERA_HEIGHT_MM: "2500"
+  ROBOT_CAMERA_FOV_DEGREES: "60"
 
   # --------------------------------------------------------------- observability
   PROMETHEUS_MULTIPROC_DIR: "/tmp/prometheus"

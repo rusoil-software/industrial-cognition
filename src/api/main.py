@@ -53,6 +53,7 @@ from src.api.realtime import router as realtime_router
 from src.api.stream import router as stream_router
 from src.api.cameras import router as cameras_router
 from src.api.robot import router as robot_router
+from src.api.settings.router import router as settings_router
 from src.observability.metrics import (
     API_INFLIGHT,
     API_LATENCY,
@@ -89,6 +90,10 @@ async def lifespan(app: FastAPI):  # noqa: ARG001 - required signature
             "degraded",
             runtime.pipeline_status().get("reason"),
         )
+    # A measured camera geometry lives in the database, so a restart has to pick it
+    # up or the first frames after a redeploy would publish millimetres computed
+    # from the defaults.
+    runtime.load_stored_geometry()
     try:
         yield
     finally:
@@ -117,6 +122,7 @@ app.include_router(realtime_router)
 app.include_router(stream_router)
 app.include_router(cameras_router)
 app.include_router(robot_router)
+app.include_router(settings_router)
 app.include_router(auth_router)
 
 

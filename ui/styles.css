@@ -80,6 +80,11 @@ code { font-size: 12px; color: var(--muted); }
 .robot-devices { margin: 8px 0; }
 .robot-device-name { flex: 1; min-width: 0; }
 .robot-last { font-size: 12px; line-height: 1.5; }
+/* Height and field of view are the two numbers that turn a box into millimetres,
+   so they sit in the robot panel next to the counters they influence. */
+.robot-geometry { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
+.robot-geometry label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.robot-geometry input { width: 96px; }
 
 @media (max-width: 1100px) {
   .robot-panel { grid-column: 1; grid-row: auto; }

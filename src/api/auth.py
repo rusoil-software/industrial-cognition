@@ -88,7 +88,7 @@ PUBLIC_PATHS = frozenset(
 #: Everything under these prefixes needs a session. Listing *protected* prefixes rather
 #: than exempting individual paths means a newly added endpoint is protected by default,
 #: which is the safe direction for a mistake.
-PROTECTED_PREFIXES = ("/cameras", "/status", "/ws", "/robot")
+PROTECTED_PREFIXES = ("/cameras", "/status", "/ws", "/robot", "/settings")
 
 #: Pinned algorithm, also passed to PyJWT as the decode allow-list.
 ALGORITHM = "HS256"

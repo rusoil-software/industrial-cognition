@@ -359,6 +359,56 @@ each missing rung removes itself with a reason — see
 
 For more examples, please refer to the [Documentation](https://github.com/rusoil-software/industrial-cognition/wiki)
 
+### Reading what the system publishes to Modbus
+
+When the robot link is armed, every detected object is published as a **block of
+holding registers** starting at `40100`: an 8-register header, then up to 8 records of
+8 registers each from `40110`, then a trigger at `40199` written last. The full
+contract — field by field, with the CRC-free framing notes and the class table — is
+[`doc/modbus-block.md`](doc/modbus-block.md). This is the short version.
+
+The header says *which* frame the block describes, so a reader never has to trust the
+records alone:
+
+| Register | Field | Notes |
+| --- | --- | --- |
+| `40100` | `magic` | `0x4943` (`IC`). Refuse anything else. |
+| `40101` | `version` | `2`. A v1 reader must refuse v2 data rather than misread it. |
+| `40102` | `sequence` | `+1` per published frame; the same value twice means a stale block. |
+| `40103` | `count` | Valid records, `0`…`8`. |
+| `40104` | `flags` | bit 0 any record, bit 1 frame stale, bit 2 dry run. |
+| `40105` | `camera_height_mm` | the height the millimetres were computed with. |
+| `40106` | `floor_width_mm` | the visible floor width the projection assumed. |
+
+Record `i` lives at `40110 + 8i`. All values are unsigned 16-bit, big-endian on the
+wire: `class_id` (table in `doc/modbus-block.md` §3, `0x00FF` = unmapped),
+`confidence × 10000`, `x_mm`, `y_mm` from the **top-left corner of the frame**,
+`width_mm`, `height_mm`, `track_id` (`0` when the frame produced no track), and a
+`flags` word (bit 0 valid, bit 1 inside the workspace, bit 2 stale detection). Slots
+past `count` are zeroed on every write, so ignoring `count` cannot show a ghost.
+
+Reading it from a PLC is three FC03 reads — header, records, trigger — then act only
+when `magic`, `version` and a *new* `sequence` all check out. The image below is the
+short form; the millimetre values assume the top-down camera geometry from
+`PUT /settings/camera` (default 2.5 m, 60° horizontal field of view, ~2887 mm of
+floor across the frame):
+
+```text
+FC03 40100 x8   -> 49 43 | 00 02 | seq | count | flags | height | floor | 0
+FC03 40110 x64  -> record 0 .. record 7 (8 registers each, zero-padded)
+FC03 40199 x1   -> 1 when the block above is complete
+```
+
+Two things surprise everyone the first time. First, the block is written **records,
+then header, then trigger**, so a controller that polls only the trigger always sees a
+consistent frame. Second, `x_mm`/`y_mm` are **not** the workspace coordinates the
+2026-11 code used: they are distances across the floor from the frame's left and top
+edges, computed from the camera height, so they stay correct when someone raises the
+camera. Convert them to workspace coordinates with the offsets the cell needs.
+
+The legacy pair at `40001`/`40003` is still written for a PLC built against the old
+contract; the block is the contract to build against now.
+
 ## Development & Process Guide
 
 The following files detail *how* to build and *how* to maintain the system:
@@ -368,6 +418,8 @@ The following files detail *how* to build and *how* to maintain the system:
 * **`doc/tasklist.md`**: The master tracker for tracking all remaining development tasks.
 * **`doc/k8s.md`**: The Kubernetes deployment model, operator runbook and manifest validation contract.
 * **`doc/camera.md`**: Camera discovery, the camera registry, password handling and the sources panel.
+* **`doc/modbus-block.md`**: The register contract a PLC program is written against — block layout, class ids, the geometry that turns boxes into millimetres and how to read the block.
+* **`doc/robot-integration.md`**: Why the bridge sits where it does, the arming gates, discovery, and what the simulator is for.
 * **`doc/detector-benchmark.md`**: How candidate detectors are compared - the station protocol, the CSV columns, the licences, and how to re-run it.
 
 <!-- ROADMAP -->

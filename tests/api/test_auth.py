@@ -155,6 +155,9 @@ def test_public_paths_stay_public(path: str) -> None:
         "/robot",
         "/robot/arm",
         "/robot/test",
+        # The camera geometry decides where the controller thinks a part is, so it is
+        # machinery-adjacent for the same reason arming is (mapped by mm, not pixels).
+        "/settings/camera",
     ],
 )
 def test_data_paths_require_a_session(path: str) -> None:

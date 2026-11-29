@@ -343,6 +343,42 @@
             </tbody>
           </table>
 
+          <h3>Camera geometry</h3>
+          <p class="muted">
+            The projection assumes the camera looks straight down. Height is what turns a box
+            in the frame into millimetres on the floor; measure it once.
+          </p>
+          <div class="robot-geometry">
+            <label>
+              height (mm)
+              <input
+                type="number"
+                min="500"
+                max="6000"
+                step="50"
+                v-model.number="geometryForm.height_mm"
+                :disabled="robotBusy"
+              />
+            </label>
+            <label>
+              field of view (°)
+              <input
+                type="number"
+                min="10"
+                max="180"
+                step="1"
+                v-model.number="geometryForm.fov_degrees"
+                :disabled="robotBusy"
+              />
+            </label>
+            <button class="ghost" @click="saveGeometry" :disabled="robotBusy">save</button>
+          </div>
+          <p class="muted" v-if="cameraGeometry">
+            floor across the frame: {{ cameraGeometry.floor_width_mm.toFixed(0) }} ×
+            {{ cameraGeometry.floor_height_mm.toFixed(0) }} mm
+            <span v-if="cameraGeometry.source === 'default'"> · not measured yet</span>
+          </p>
+
           <h3>Last command</h3>
           <p class="muted" v-if="!robot.last">Nothing written yet.</p>
           <p v-else class="robot-last">

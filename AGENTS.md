@@ -178,6 +178,17 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   `TcpTransport`; `SimulatedTransport` (PDU level) is for the pure-logic robot tests only.
 - **Discovery does not sweep subnets**; candidates come from `ROBOT_DISCOVERY_HOSTS`. A silent network
   scan in an industrial VLAN is not a feature.
+- **The published block is the contract, not the `(x, y)` pair** (2026-11-29). `src/robot/block.py` builds a
+  74-register block at `40100` (`doc/modbus-block.md`): header, 8 records of 8 registers, trigger written last.
+  Class ids live in `src/robot/classes.py` and are **never renumbered** — a PLC compares against them; new
+  classes take new ids and `0x00FF` means "unmapped". `tests/robot/test_classes.py` asserts the table agrees
+  with the document, so editing one without the other fails the suite.
+- **Millimetres come from the camera geometry, not a constant.** `src/robot/geometry.py` (top-down projection,
+  `2·H·tan(θ/2)`); the operator sets height and field of view in the console and it is stored in
+  `system_metadata`, so a chart value never overrides a measured cell. The pre-v2 `3000 mm` constant is now the
+  default's near-neighbour (2887 mm at 2.5 m / 60°), which is why old calibrations still work.
+- **The block publishes while disarmed.** Arming gates motion, not publication; `ROBOT_BLOCK_PUBLISH=0` is the
+  switch if a deployment must stay silent on the bus.
 
 ## Object storage is RustFS, one pod, one drive (2026-11-29)
 

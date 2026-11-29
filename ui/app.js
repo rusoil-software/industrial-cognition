@@ -77,6 +77,13 @@ createApp({
     const robotBusy = ref(false);
     const robotMessage = ref("");
     const robotMessageKind = ref("ok");
+    // The camera geometry: what the projection uses to turn pixels into millimetres.
+    // `geometryForm` is the editable copy, `geometryDirty` stops the poll from
+    // overwriting a number the operator is in the middle of typing.
+    const cameraGeometry = ref(null);
+    const geometryForm = ref({ height_mm: 2500, fov_degrees: 60 });
+    const geometryBusy = ref(false);
+    const geometryDirty = ref(false);
 
     let socket = null;
     let redrawQueued = false;
@@ -342,6 +349,54 @@ createApp({
         robot.value = await api("/robot");
       } catch (error) {
         robot.value = null;
+        return;
+      }
+      // Seed the geometry form once, and again whenever the stored value changes:
+      // the input must show what the server holds, not what was typed last.
+      const stored = robot.value && robot.value.block ? robot.value.block.geometry : null;
+      if (stored && !geometryBusy.value && !geometryDirty.value) {
+        geometryForm.height_mm = Math.round(stored.height_mm);
+        geometryForm.fov_degrees = stored.fov_degrees;
+      }
+    }
+
+    async function loadGeometry() {
+      try {
+        cameraGeometry.value = await api("/settings/camera");
+        if (!geometryDirty.value) {
+          geometryForm.height_mm = Math.round(cameraGeometry.value.height_mm);
+          geometryForm.fov_degrees = cameraGeometry.value.fov_degrees;
+        }
+      } catch (error) {
+        cameraGeometry.value = null;
+      }
+    }
+
+    async function saveGeometry() {
+      geometryBusy.value = true;
+      try {
+        const body = await api("/settings/camera", {
+          method: "PUT",
+          body: JSON.stringify({
+            height_mm: Number(geometryForm.height_mm),
+            fov_degrees: Number(geometryForm.fov_degrees),
+          }),
+        });
+        cameraGeometry.value = body;
+        geometryDirty.value = false;
+        robotFlash(
+          "geometry saved: floor " +
+            body.floor_width_mm.toFixed(0) +
+            " x " +
+            body.floor_height_mm.toFixed(0) +
+            " mm"
+        );
+        await refreshRobot();
+      } catch (error) {
+        // The endpoint answers 422 with the reason; show it verbatim.
+        robotFlash(error.message, "error");
+      } finally {
+        geometryBusy.value = false;
       }
     }
 
@@ -718,6 +773,7 @@ createApp({
       if (!authenticated.value) return;
       await refreshCameras();
       await loadPrompts();
+      await loadGeometry();
       startStream();
       connect();
       pollHealth();
@@ -768,6 +824,12 @@ createApp({
       robotBusy,
       robotMessage,
       robotMessageKind,
+      cameraGeometry,
+      geometryForm,
+      geometryBusy,
+      geometryDirty,
+      loadGeometry,
+      saveGeometry,
       refreshRobot,
       toggleArm,
       discoverRobot,

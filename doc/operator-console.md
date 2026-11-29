@@ -61,6 +61,18 @@ whether the controller is really there. The panel is read from the same `/status
 liveness badge, so it cannot claim a link is up while the service is down. See
 `doc/robot-integration.md`.
 
+**The geometry block in that panel is what makes the millimetres true.** Two numbers - the
+camera height above the floor and its horizontal field of view - are all a top-down cell needs
+to turn a box in the frame into millimetres on the floor (`PUT /settings/camera`, stored in
+`system_metadata`, so it survives a restart). The panel shows the resulting floor extent next
+to the input, and marks it *not measured yet* while the value is still the 2.5 m / 60°
+placeholder a fresh install starts with. Nothing else in the pipeline reads those numbers: a
+wrong height does not break detection, it silently shrinks or stretches every coordinate the
+PLC receives, which is exactly the failure that is invisible in the picture and obvious on the
+robot. Save it once the camera is mounted; the default is within 4 % of the 3000 mm the
+pre-v2 code assumed as a constant, so an existing calibration is not invalidated by the
+upgrade. Field by field: `doc/modbus-block.md` §4.
+
 ## Endpoints
 
 | Endpoint | Purpose |

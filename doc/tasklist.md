@@ -493,6 +493,21 @@ below is CPU, and it is enough.*
 
 ### **Stage 4: Tracked Issues (deferred until the MVP runs end to end)**
 
+* ✅ **Modbus publication block v2: many object classes, real floor coordinates.** The link published a single
+  `(x, y)` pair for `metal_sheet` and nothing else, which cannot describe a frame with a sheet, a pallet and a
+  person in it, and cannot report a second class without a code change. It now publishes a **74-register block**
+  at `40100`: an 8-register header (`magic 0x4943`, `version 2`, `sequence`, `count`, `flags`, the camera height
+  and floor width the millimetres were computed with), up to 8 records of 8 registers from `40110`
+  (`class_id`, `confidence × 10000`, `x_mm`, `y_mm`, `width_mm`, `height_mm`, `track_id`, `flags`), and a trigger
+  at `40199` written last, records before header, so a controller that polls the trigger never sees a torn frame.
+  Class ids are a **stable table** in `src/robot/classes.py` (`metal_sheet`, `detail`, `debris`, `clutter`,
+  `person`, `robot`, `pallet`, `vehicle`, `paper_sheet`, unknown = `0x00FF`), asserted against the document by
+  `tests/robot/test_classes.py`. Coordinates come from the top-down camera geometry
+  (`2·H·tan(θ/2)`), with the height and field of view set per deployment in the console
+  (`GET`/`PUT /settings/camera` -> `system_metadata`, default 2.5 m / 60° = 2887 mm of floor). The legacy
+  `40001`/`40003` pair is still written so an older PLC keeps working, and `ROBOT_BLOCK_PUBLISH=0` turns the
+  block off. Design record: `doc/modbus-block.md`; how a PLC reads it: `README.md` "Reading what the system
+  publishes to Modbus"; verified live against `modbus-sim` and by the in-cluster e2e run.
 * ✅ **Object-storage backend: replaced MinIO with RustFS.** `minio/minio` and `minio/mc` no longer resolve on
   Docker Hub or Quay (verified with `docker manifest inspect`; `alpine`/`redis`/`postgres`/`rabbitmq`/
   `rustfs/rustfs` all resolve, so it is the upstream repository, not the network), and MinIO is AGPL-3.0, which

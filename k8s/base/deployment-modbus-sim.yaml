@@ -100,8 +100,11 @@ spec:
           ports:
             - { name: modbus, containerPort: 502, protocol: TCP }
           env:
+            # The window has to cover the publication block the service actually
+            # writes (40100-40199), or the simulator answers exception 0x02 on the
+            # header read and the test looks like a broken client.
             - name: MODBUS_SIM_WINDOW
-              value: "10000"
+              value: "40200"
             - name: PYTHONUNBUFFERED
               value: "1"
           # A TCP check, not an HTTP one: the protocol is binary and a probe that spoke

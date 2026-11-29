@@ -52,7 +52,7 @@ therefore SKIPped there rather than silently passing.
 
 ## 3. What is asserted
 
-38 checks in nine groups. Every check is a boolean with a human-readable detail string;
+41 checks in nine groups. Every check is a boolean with a human-readable detail string;
 the run prints one line per check and a summary, and exits non-zero if any FAILed.
 
 | Group | Asserts |
@@ -64,7 +64,7 @@ the run prints one line per check and a summary, and exits non-zero if any FAILe
 | Pipeline health | `running`; `latest_frame.age_seconds` is under `stale_after_seconds`; `captured > 0`; `loop_errors` and `track_errors` are zero; `persistence.errors` is zero |
 | Vision hop | `pipeline.counters.completed` advances past a baseline within `--vision-timeout` |
 | WebSocket | anonymous handshake is refused; authenticated handshake is greeted with `hello`; a detection envelope containing `metadata` and `detections` arrives within `--detection-timeout` |
-| Robot API | `GET /robot` reports the link; discovery returns at least one device; a target is selected; arming then a test move writes and reads back `[15000, 15000]` with the trigger set; the bridge is disarmed again in `finally` so a run can never leave the cell armed |
+| Robot API | `GET /robot` reports the link; discovery returns at least one device; a target is selected; arming then a test move writes and reads back `[15000, 15000]` with the trigger set; the publication block is advertised at `40100`/`40110`/`40199` with the camera geometry in force and a non-empty class map; the bridge is disarmed again in `finally` so a run can never leave the cell armed |
 | Robot leg (library) | a `metal_sheet` detection at the frame centre becomes a move command with the expected millimetres and register units, exactly two Modbus writes reach the wire, and a ten-second-old detection is refused as `STALE_DETECTION` |
 
 ## 4. The two robot checks, and why both exist
