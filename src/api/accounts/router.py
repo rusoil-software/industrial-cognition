@@ -221,6 +221,37 @@ def picker(
     return {"operators": names[:20]}
 
 
+class PasswordRequest(BaseModel):
+    """The two passwords a change needs. Both are checked server-side."""
+
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=1)
+
+
+@router.post("/account/password", summary="Change the password of this login")
+def change_my_password(
+    payload: PasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    identity = require_login(request, db)
+    operator = service.operator_by_username(db, identity.username or "")
+    if operator is None:
+        raise HTTPException(status_code=401, detail="account not found")
+    try:
+        service.change_password(
+            db,
+            operator,
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+            keep_session_id=identity.session_id,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    db.commit()
+    return {"changed": True, "sessions_revoked": True}
+
+
 @router.get("/account/tokens", summary="The API tokens this login owns")
 def my_tokens(request: Request, db: Session = Depends(get_db)) -> dict:
     identity = require_login(request, db)

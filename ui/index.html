@@ -42,13 +42,17 @@
           </span>
           <span class="pill neutral">{{ resultFps.toFixed(1) }} results/s</span>
           <span class="pill neutral">frame {{ lastFrameNumber }}</span>
-          <span class="pill neutral" v-if="identity.username" :title="identity.role">
-            {{ identity.username }} · {{ identity.role }}
+          <span
+            class="pill neutral"
+            v-if="identity.username"
+            :title="`${identity.username} · ${identity.role}`"
+          >
+            {{ identity.display_name || identity.username }} · {{ identity.role }}
           </span>
           <span class="pill neutral" v-else-if="identity.station" title="the machine the system runs on">
             station
           </span>
-          <button class="ghost" v-if="identity.may_issue_tokens" @click="openModal('account')">my API tokens</button>
+          <button class="ghost" @click="openModal('account')">my account</button>
           <button class="ghost" v-if="identity.may_administer" @click="view = 'admin'">administration</button>
           <button class="ghost" @click="signOut">sign out</button>
         </div>
@@ -460,7 +464,7 @@
             <h2 v-if="modal === 'task'">Cognition task</h2>
             <h2 v-else-if="modal === 'robot'">Robot link settings</h2>
             <h2 v-else-if="modal === 'new-operator'">New operator</h2>
-            <h2 v-else-if="modal === 'account'">My API tokens</h2>
+            <h2 v-else-if="modal === 'account'">My account</h2>
             <h2 v-else>All results</h2>
             <button class="ghost" @click="closeModal()">close</button>
           </header>
@@ -501,7 +505,7 @@
             <p v-if="message" :class="['message', messageKind]">{{ message }}</p>
           </div>
 
-          <div class="modal-body" v-if="modal === 'account'">
+          <div class="modal-body" v-else-if="modal === 'account'">
             <details class="help">
               <summary>tokens are secrets, shown once</summary>
               <p>
@@ -510,6 +514,34 @@
                 exactly once; revoke and re-issue if it leaks.
               </p>
             </details>
+            <p class="account-name">
+              <strong>{{ identity.display_name || identity.username }}</strong>
+              <span class="muted small">{{ identity.username }} · {{ identity.role }}</span>
+            </p>
+            <h3>Change password</h3>
+            <form class="password-form" @submit.prevent="changePassword">
+              <input
+                v-model="passwordForm.current_password"
+                type="password"
+                placeholder="current password"
+                autocomplete="current-password"
+              />
+              <input
+                v-model="passwordForm.new_password"
+                type="password"
+                placeholder="new password (8+ characters)"
+                autocomplete="new-password"
+              />
+              <input
+                v-model="passwordForm.confirm"
+                type="password"
+                placeholder="repeat the new password"
+                autocomplete="new-password"
+              />
+              <button class="primary" type="submit" :disabled="busy">change password</button>
+            </form>
+            <p class="muted small">Changing it signs out this account's other sessions.</p>
+            <h3>API tokens</h3>
             <form class="token-form" @submit.prevent="mintToken">
               <input v-model="tokenForm.label" placeholder="label, e.g. conveyor PLC" maxlength="64" />
               <input class="threshold" type="number" min="1" max="3650" v-model.number="tokenForm.expires_in_days" placeholder="days" />
@@ -533,7 +565,7 @@
             <p class="muted small" v-if="!myTokens.length">you have no tokens.</p>
           </div>
 
-          <div class="modal-body" v-if="modal === 'task'">
+          <div class="modal-body" v-else-if="modal === 'task'">
             <details class="help">
               <summary>one query per object, one threshold each</summary>
               <p>

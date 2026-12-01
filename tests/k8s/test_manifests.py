@@ -33,6 +33,8 @@ against it.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import yaml
 
@@ -706,3 +708,26 @@ def test_the_api_redirects_a_token_login_to_the_console_container() -> None:
     env = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
     redirect = {entry["name"]: entry.get("value") for entry in env}
     assert redirect.get("LOGIN_REDIRECT") == "/"
+
+
+def test_the_console_proxies_every_api_prefix() -> None:
+    """Every mount point the API serves must be forwarded by the console nginx.
+
+    `/admin` and `/account` were added by the access-control work but not to the
+    proxy list, so both dialogs POSTed into `location /` and got `index.html` back
+    with a 200: no operator was created, no token minted, and the HTML surfaced as
+    a "broken" error message under the form. An unlisted prefix fails this way
+    because the static handler answers everything, not because nginx 404s.
+    """
+    config = (repo_root() / "ui" / "nginx.conf").read_text(encoding="utf-8")
+    proxied = {" ".join(match.groups()) for match in re.finditer(r"\^/\(([^)]*)\)", config)}
+    assert proxied, "no proxied prefixes found - did the location syntax change?"
+    prefixes = {
+        candidate
+        for group in proxied
+        for candidate in group.split("|")
+        if candidate and candidate != "ws"
+    }
+    for required in ("health", "readyz", "status", "auth", "cameras", "robot", "settings", "metrics", "admin", "account"):
+        assert required in prefixes, f"/{required} is served by the API but not proxied by the console"
+    assert "location /ws/" in config, "/ws/ must be proxied with the upgrade headers"

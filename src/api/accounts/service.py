@@ -232,6 +232,37 @@ def revoke_session(db: Session, session: LoginSession) -> None:
     session.revoked_at = _now()
 
 
+def change_password(
+    db: Session,
+    operator: Operator,
+    *,
+    current_password: str,
+    new_password: str,
+    keep_session_id: Optional[str] = None,
+) -> None:
+    """Replace one account's password, keeping the login that asked for it.
+
+    The old password is verified first, so a borrowed browser session cannot be
+    turned into permanent ownership. Every other live session belonging to the
+    account is revoked: changing a password is how someone reacts to a leaked
+    login, and a revocation that leaves the other cookies working is theatre.
+    """
+    if not verify_password(current_password or "", operator.password_hash):
+        raise ValueError("current password is not correct")
+    if len(new_password or "") < 8:
+        raise ValueError("password must be at least 8 characters")
+    if verify_password(new_password, operator.password_hash):
+        raise ValueError("the new password must differ from the current one")
+    operator.password_hash = hash_password(new_password)
+    for session in list_sessions(db, live_only=True):
+        if session.operator_id != operator.id:
+            continue
+        if keep_session_id and session.id == keep_session_id:
+            continue
+        session.revoked_at = _now()
+    logger.info("operator %s changed its password", operator.username)
+
+
 def list_sessions(db: Session, *, live_only: bool = True) -> Sequence[LoginSession]:
     statement = select(LoginSession).order_by(LoginSession.created_at.desc())
     if live_only:

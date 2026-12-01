@@ -72,6 +72,7 @@ class Identity:
     kind: str  # "station" | "session" | "token" | "anonymous"
     ip: str
     username: Optional[str] = None
+    display_name: Optional[str] = None
     role: Optional[str] = None
     session_id: Optional[str] = None
     token_id: Optional[str] = None
@@ -105,6 +106,7 @@ class Identity:
             "kind": self.kind,
             "authenticated": self.authenticated,
             "username": self.username,
+            "display_name": self.display_name or self.username,
             "role": self.role,
             "ip": self.ip,
             "station": self.is_station,
@@ -201,6 +203,9 @@ def resolve_identity(request, db) -> Identity:
                         kind="session",
                         ip=ip,
                         username=operator.username if operator else None,
+                        display_name=(operator.display_name or operator.username)
+                        if operator
+                        else None,
                         role=operator.role if operator else None,
                         session_id=session.id,
                     )
@@ -217,6 +222,7 @@ def resolve_identity(request, db) -> Identity:
                         kind="token",
                         ip=ip,
                         username=operator.username,
+                        display_name=operator.display_name or operator.username,
                         role=operator.role,
                         token_id=token.id,
                     )

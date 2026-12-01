@@ -89,6 +89,7 @@ createApp({
     const operatorForm = ref({ username: "", password: "", display_name: "", role: "operator" });
     const myTokens = ref([]);
     const tokenForm = ref({ label: "", expires_in_days: null });
+    const passwordForm = ref({ current_password: "", new_password: "", confirm: "" });
     const newSecret = ref("");
     const viewport = ref(null);
     const overlay = ref(null);
@@ -157,6 +158,14 @@ createApp({
         body = text ? JSON.parse(text) : null;
       } catch (error) {
         body = { detail: text };
+        if (/^\s*</.test(text)) {
+          // The console nginx forwards a fixed list of API prefixes; anything else
+          // lands on `location /` and returns this page, so a POST looks successful
+          // and creates nothing. Name the real fault instead of echoing HTML.
+          body = {
+            detail: `${path} is not proxied by the console (ui/nginx.conf) - the request got the page back instead of the API`,
+          };
+        }
       }
       if (response.status === 401) {
         authenticated.value = false;
@@ -164,6 +173,17 @@ createApp({
       }
       if (!response.ok) {
         const detail = body && body.detail ? body.detail : response.statusText;
+        if (Array.isArray(detail)) {
+          // FastAPI validation errors arrive as [{loc, msg, ...}] - a wall of JSON
+          // is not a message an operator can act on.
+          const lines = detail.map((item) => {
+            const where = Array.isArray(item.loc)
+              ? item.loc.filter((part) => part !== "body").join(".")
+              : "";
+            return where ? `${where}: ${item.msg}` : String(item.msg || item);
+          });
+          throw new Error(lines.join("; "));
+        }
         throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
       }
       return body;
@@ -944,6 +964,28 @@ createApp({
     }
 
     // --- my API tokens -----------------------------------------------------
+    async function changePassword() {
+      busy.value = true;
+      try {
+        if (passwordForm.value.new_password !== passwordForm.value.confirm) {
+          throw new Error("the two new passwords do not match");
+        }
+        await api("/account/password", {
+          method: "POST",
+          body: JSON.stringify({
+            current_password: passwordForm.value.current_password,
+            new_password: passwordForm.value.new_password,
+          }),
+        });
+        passwordForm.value = { current_password: "", new_password: "", confirm: "" };
+        flash("password changed; other logins for this account were signed out", "ok");
+      } catch (error) {
+        flash(error.message || "could not change the password", "error");
+      } finally {
+        busy.value = false;
+      }
+    }
+
     async function loadMyTokens() {
       try {
         const body = await api("/account/tokens");
@@ -1093,6 +1135,8 @@ createApp({
       operatorForm,
       myTokens,
       tokenForm,
+      passwordForm,
+      changePassword,
       newSecret,
       signInAccount,
       searchOperators,

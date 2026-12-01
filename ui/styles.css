@@ -818,3 +818,25 @@ details.help p { margin: 4px 0 0; }
   #app > .login-gate { padding: 16px 12px; align-content: start; }
   .login-card { padding: 18px 16px; }
 }
+/* the account dialog: password form stacked, token form in a row */
+.password-form {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.password-form input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+/* the account dialog: who you are, above the forms */
+.account-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+}
