@@ -131,9 +131,10 @@ MCC 0.577 / LOO 70 %; OWLv2 @960 70 % / 0.500 (best ranking, AUC 0.740); Groundi
   `pydantic-settings`, `greenlet`, `cryptography` and `uvicorn`. The selection that runs
   green locally is:
   `.\.venv\Scripts\python.exe -m pytest tests\vision tests\robot tests\pipeline tests\observability tests\k8s tests\scripts -q`
-  (508 passed, about three minutes). `tests/camera` needs `cryptography`, `tests/api` needs
-  `uvicorn`/`greenlet`, `tests/owl` needs `pydantic-settings` — all present in the images and CI,
-  so anything that imports `src.api` or `src.db` is verified there rather than here.
+  (508 passed, about three minutes). `tests/api` also runs here as of 2026-12-01
+  (30 passed in `test_accounts.py`), so the account and auth contracts are verified
+  locally rather than only in CI. `tests/camera` needs `cryptography` and `tests/owl`
+  needs `pydantic-settings`, which exist in the images but not in the pinned venv.
 - **A locally-runnable test is worth more than a CI-only one, and it will drift.** The
   preprocessing cross-check against `Owlv2ImageProcessor` had asserted array equality since it
   was written, and only surfaced as a failure once `transformers` and pytest coexisted locally:

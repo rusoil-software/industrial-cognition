@@ -32,7 +32,7 @@ pytest.importorskip("pydantic")
 from fastapi import HTTPException  # noqa: E402
 
 from src.api import auth  # noqa: E402
-from src.api.accounts import admin, identity, secrets  # noqa: E402
+from src.api.accounts import admin, identity, secrets, service  # noqa: E402
 
 
 class _Request:
@@ -196,3 +196,88 @@ def test_the_first_administrator_is_created_from_the_station(monkeypatch) -> Non
 def test_the_administrator_page_names_the_monitoring_services() -> None:
     names = admin.links()
     assert {"Prometheus", "Grafana", "Loki"} <= set(names)
+
+
+# --------------------------------------------------------------------------- #
+# Changing one's own password
+# --------------------------------------------------------------------------- #
+class _Account:
+    """The bits of an Operator row that change_password touches."""
+
+    def __init__(self, password: str, *, operator_id: str = "op-1") -> None:
+        self.id = operator_id
+        self.username = "boss"
+        self.password_hash = secrets.hash_password(password)
+
+
+class _Login:
+    """The bits of a LoginSession row that change_password touches."""
+
+    def __init__(self, session_id: str, operator_id: str) -> None:
+        self.id = session_id
+        self.operator_id = operator_id
+        self.revoked_at = None
+
+
+def test_a_password_change_refuses_a_wrong_current_password(monkeypatch) -> None:
+    account = _Account("original-pass")
+    before = account.password_hash
+    monkeypatch.setattr(service, "list_sessions", lambda _db, live_only=True: [])
+
+    with pytest.raises(ValueError) as caught:
+        service.change_password(None, account, current_password="wrong", new_password="brand-new-pass")
+    assert "current password is not correct" in str(caught.value)
+    assert account.password_hash == before, "a refused change must not touch the hash"
+
+
+def test_a_password_change_refuses_a_short_new_password(monkeypatch) -> None:
+    account = _Account("original-pass")
+    before = account.password_hash
+    monkeypatch.setattr(service, "list_sessions", lambda _db, live_only=True: [])
+
+    with pytest.raises(ValueError) as caught:
+        service.change_password(None, account, current_password="original-pass", new_password="short")
+    assert "at least 8 characters" in str(caught.value)
+    assert account.password_hash == before
+
+
+def test_a_password_change_refuses_the_password_it_already_has(monkeypatch) -> None:
+    account = _Account("original-pass")
+    monkeypatch.setattr(service, "list_sessions", lambda _db, live_only=True: [])
+
+    with pytest.raises(ValueError) as caught:
+        service.change_password(
+            None, account, current_password="original-pass", new_password="original-pass"
+        )
+    assert "must differ" in str(caught.value)
+
+
+def test_a_password_change_keeps_the_caller_and_revokes_the_rest(monkeypatch) -> None:
+    """A password change is how a leaked login is answered, so the others must die.
+
+    The session that asked stays alive: revoking it would sign the operator out of
+    the browser they are standing in front of, which is not what they asked for.
+    """
+    account = _Account("original-pass")
+    caller = _Login("session-1", "op-1")
+    elsewhere = _Login("session-2", "op-1")
+    other_person = _Login("session-3", "op-2")
+    monkeypatch.setattr(
+        service,
+        "list_sessions",
+        lambda _db, live_only=True: [caller, elsewhere, other_person],
+    )
+
+    service.change_password(
+        None,
+        account,
+        current_password="original-pass",
+        new_password="brand-new-pass",
+        keep_session_id="session-1",
+    )
+
+    assert secrets.verify_password("brand-new-pass", account.password_hash)
+    assert not secrets.verify_password("original-pass", account.password_hash)
+    assert caller.revoked_at is None, "the session that changed the password keeps working"
+    assert elsewhere.revoked_at is not None, "the account's other sessions are signed out"
+    assert other_person.revoked_at is None, "another account is untouched"
