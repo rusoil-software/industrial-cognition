@@ -70,8 +70,26 @@ createApp({
     const messageKind = ref("ok");
     const resultFps = ref(0);
     const authenticated = ref(false);
-    const tokenInput = ref("");
-    const signingIn = ref(false);
+    // Who is looking, and which page they are on. `identity` mirrors
+    // /auth/status; `view` is 'dashboard' or 'admin'. The station has no
+    // account: it is authenticated as itself and always sees the board.
+    const identity = ref({});
+    const status = ref(null);
+    const view = ref("dashboard");
+    const busy = ref(false);
+    const loginForm = ref({ username: "", password: "" });
+    const bootstrapForm = ref({ username: "", password: "" });
+    const operatorNames = ref([]);
+    const loginHint = ref("");
+    // Administration page data, filled by /admin/overview.
+    const links = ref([]);
+    const operators = ref([]);
+    const sessions = ref([]);
+    const tokens = ref([]);
+    const operatorForm = ref({ username: "", password: "", display_name: "", role: "operator" });
+    const myTokens = ref([]);
+    const tokenForm = ref({ label: "", expires_in_days: null });
+    const newSecret = ref("");
     const viewport = ref(null);
     const overlay = ref(null);
     // The Modbus leg: null until /status answers, so the panel can tell "no robot
@@ -611,6 +629,7 @@ createApp({
 
     function openModal(name) {
       modal.value = name;
+      if (name === "account") loadMyTokens();
     }
 
     function closeModal() {
@@ -747,36 +766,221 @@ createApp({
         .join(", ");
     }
 
-    async function signIn() {
-      signingIn.value = true;
+    // A wall clock is the wrong thing to show for a session table: an administrator
+    // needs "how long ago", and a stale tab should not look like a live one.
+    function shortTime(value) {
+      if (!value) return "";
+      const when = new Date(value);
+      if (Number.isNaN(when.getTime())) return value;
+      const seconds = Math.max(0, Math.round((Date.now() - when.getTime()) / 1000));
+      if (seconds < 60) return `${seconds}s ago`;
+      if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
+      if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
+      return `${Math.round(seconds / 86400)}d ago`;
+    }
+
+    async function signInAccount() {
+      busy.value = true;
       try {
-        await api("/auth/login", {
+        const body = await api("/auth/login", {
           method: "POST",
-          body: JSON.stringify({ token: tokenInput.value.trim() }),
+          body: JSON.stringify({
+            username: loginForm.value.username.trim(),
+            password: loginForm.value.password,
+          }),
         });
-        tokenInput.value = "";
-        authenticated.value = true;
+        loginForm.value.password = "";
+        identity.value = { ...(identity.value || {}), username: body.username, role: body.role };
+        await enterConsole();
+      } catch (error) {
+        flash(error.message || "could not sign in", "error");
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    async function searchOperators(event) {
+      const query = (event && event.target ? event.target.value : loginForm.value.username) || "";
+      try {
+        const body = await api(`/auth/operators?q=${encodeURIComponent(query.trim())}`);
+        operatorNames.value = body.operators || [];
+        loginHint.value = operatorNames.value.length ? "" : "no account matches that name";
+      } catch (error) {
+        operatorNames.value = [];
+      }
+    }
+
+    async function bootstrapAdmin() {
+      busy.value = true;
+      try {
+        await api("/admin/bootstrap", {
+          method: "POST",
+          body: JSON.stringify({
+            username: bootstrapForm.value.username.trim(),
+            password: bootstrapForm.value.password,
+          }),
+        });
+        flash("administrator created — sign in with it", "ok");
+        bootstrapForm.value = { username: "", password: "" };
+        await loadStatus();
+      } catch (error) {
+        flash(error.message || "could not create the administrator", "error");
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    async function loadStatus() {
+      try {
+        const body = await api("/auth/status");
+        status.value = body;
+        identity.value = body;
+        authenticated.value = Boolean(body.authenticated);
+        //: Admins land on the administration page, everyone else on the board.
+        //: The station has no account at all: it watches and nothing more.
+        view.value = body.may_administer ? "admin" : "dashboard";
+        if (view.value === "admin") await loadAdmin();
+        return body;
+      } catch (error) {
+        authenticated.value = false;
+        status.value = null;
+        throw error;
+      }
+    }
+
+    async function enterConsole() {
+      const body = await loadStatus();
+      if (!body.authenticated) return;
+      if (view.value === "dashboard") {
         await refreshCameras();
         await loadPrompts();
         startStream();
         connect();
-      } catch (error) {
-        flash(error.message === "authentication required" ? "invalid token" : error.message, "error");
-      } finally {
-        signingIn.value = false;
       }
     }
 
     async function signOut() {
+      busy.value = true;
       try {
         await api("/auth/login", { method: "DELETE" });
       } catch (error) {
         // A failed sign-out still drops the local view.
+      } finally {
+        busy.value = false;
       }
       authenticated.value = false;
+      view.value = "dashboard";
       if (socket) socket.close();
       socket = null;
       streaming.value = false;
+      await loadStatus().catch(() => {});
+    }
+
+    // --- administration ----------------------------------------------------
+    async function loadAdmin() {
+      try {
+        const body = await api("/admin/overview");
+        links.value = body.links || [];
+        operators.value = body.operators || [];
+        sessions.value = body.sessions || [];
+        tokens.value = body.tokens || [];
+      } catch (error) {
+        flash(error.message || "could not load the accounts", "error");
+      }
+    }
+
+    async function createOperator() {
+      busy.value = true;
+      try {
+        await api("/admin/operators", {
+          method: "POST",
+          body: JSON.stringify({
+            username: operatorForm.value.username.trim(),
+            password: operatorForm.value.password,
+            display_name: operatorForm.value.display_name.trim(),
+            role: operatorForm.value.role,
+          }),
+        });
+        flash(`login for ${operatorForm.value.username.trim()} created`, "ok");
+        operatorForm.value = { username: "", password: "", display_name: "", role: "operator" };
+        closeModal();
+        await loadAdmin();
+      } catch (error) {
+        flash(error.message || "could not create the login", "error");
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    async function revokeOperator(person) {
+      if (!window.confirm(`Revoke ${person.username} and close every session it opened?`)) return;
+      try {
+        await api(`/admin/operators/${person.id}`, { method: "DELETE" });
+        flash(`${person.username} revoked`, "ok");
+        await loadAdmin();
+      } catch (error) {
+        flash(error.message || "could not revoke", "error");
+      }
+    }
+
+    async function revokeSession(session) {
+      try {
+        await api(`/admin/sessions/${session.id}`, { method: "DELETE" });
+        flash(`session of ${session.username} closed`, "ok");
+        await loadAdmin();
+      } catch (error) {
+        flash(error.message || "could not close the session", "error");
+      }
+    }
+
+    async function revokeAnyToken(token) {
+      try {
+        await api(`/admin/tokens/${token.id}`, { method: "DELETE" });
+        flash(`token ${token.label} revoked`, "ok");
+        await loadAdmin();
+      } catch (error) {
+        flash(error.message || "could not revoke the token", "error");
+      }
+    }
+
+    // --- my API tokens -----------------------------------------------------
+    async function loadMyTokens() {
+      try {
+        const body = await api("/account/tokens");
+        myTokens.value = body.tokens || [];
+      } catch (error) {
+        myTokens.value = [];
+      }
+    }
+
+    async function mintToken() {
+      busy.value = true;
+      try {
+        const body = await api("/account/tokens", {
+          method: "POST",
+          body: JSON.stringify({
+            label: tokenForm.value.label.trim() || "api token",
+            expires_in_days: tokenForm.value.expires_in_days || null,
+          }),
+        });
+        newSecret.value = body.token;
+        tokenForm.value = { label: "", expires_in_days: null };
+        await loadMyTokens();
+      } catch (error) {
+        flash(error.message || "could not create the token", "error");
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    async function revokeMyToken(token) {
+      try {
+        await api(`/account/tokens/${token.id}`, { method: "DELETE" });
+        flash(`token ${token.label} revoked`, "ok");
+        await loadMyTokens();
+      } catch (error) {
+        flash(error.message || "could not revoke the token", "error");
+      }
     }
 
     function connect() {
@@ -846,12 +1050,13 @@ createApp({
 
     onMounted(async () => {
       try {
-        const status = await api("/auth/status");
-        authenticated.value = status.authenticated || !status.required;
+        await loadStatus();
       } catch (error) {
         authenticated.value = false;
       }
+      window.addEventListener("keydown", onKeydown);
       if (!authenticated.value) return;
+      if (view.value !== "dashboard") return;
       await refreshCameras();
       await loadPrompts();
       await loadGeometry();
@@ -873,9 +1078,35 @@ createApp({
 
     return {
       authenticated,
-      tokenInput,
-      signingIn,
-      signIn,
+      identity,
+      status,
+      view,
+      busy,
+      loginForm,
+      bootstrapForm,
+      operatorNames,
+      loginHint,
+      links,
+      operators,
+      sessions,
+      tokens,
+      operatorForm,
+      myTokens,
+      tokenForm,
+      newSecret,
+      signInAccount,
+      searchOperators,
+      bootstrapAdmin,
+      loadStatus,
+      loadAdmin,
+      createOperator,
+      revokeOperator,
+      revokeSession,
+      revokeAnyToken,
+      loadMyTokens,
+      mintToken,
+      revokeMyToken,
+      shortTime,
       signOut,
       cameras,
       cameraId,

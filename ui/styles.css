@@ -274,6 +274,7 @@ table.applied td { padding: 4px 2px; border-bottom: 1px solid #1a2438; }
  * ------------------------------------------------------------------------- */
 #app {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
@@ -665,4 +666,155 @@ details.help p { margin: 4px 0 0; }
 .robot-actions .muted {
   font-size: 11px;
   line-height: 1.35;
+}
+
+/* --- accounts, login and the administration page (access control) ---------- */
+.login-card .field,
+.modal-body .field {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.login-card .field span,
+.modal-body .field span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.login-card select,
+.modal-body select {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+}
+
+.admin-page {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 16px 16px;
+  overflow: auto;
+  min-height: 0;
+}
+
+.admin-page .admin-wide {
+  grid-column: 1 / -1;
+}
+
+.link-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.service-link {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-2);
+  text-decoration: none;
+  color: var(--text);
+}
+
+.service-link:hover {
+  border-color: var(--accent);
+}
+
+.service-link-off {
+  opacity: 0.45;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+.table.compact td,
+.table.compact th {
+  padding: 5px 6px;
+  font-size: 12px;
+}
+
+.ghost.tiny {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.token-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.secret-box {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg-2);
+  margin-bottom: 10px;
+}
+
+.secret-box code {
+  word-break: break-all;
+}
+
+@media (max-width: 899px) {
+  .admin-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .token-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* --- the login gate -------------------------------------------------------
+   Nobody is signed in, so the whole middle row is the form. Centred, capped in
+   width, and styled like a panel: the first thing an operator on another machine
+   sees should not look like a broken page. */
+#app > .login-gate {
+  grid-row: 2;
+  display: block;
+  padding: 24px 16px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.login-card {
+  margin: 0 auto;
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 32px));
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}
+
+.login-card h1 { margin: 0 0 6px; font-size: 20px; }
+.login-card > p.muted { margin: 0 0 16px; font-size: 12px; line-height: 1.45; }
+.login-card form { display: grid; gap: 10px; }
+.login-card input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+}
+.login-card input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.login-card button.primary { padding: 10px 14px; }
+.login-card .field { margin-bottom: 0; }
+
+@media (max-width: 620px) {
+  #app > .login-gate { padding: 16px 12px; align-content: start; }
+  .login-card { padding: 18px 16px; }
 }

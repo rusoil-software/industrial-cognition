@@ -639,3 +639,25 @@ rail into two columns beside the video. Verified with headless Edge at 2560x1080
 Live checks through the proxy: `/` 200, `/health` 200, `/metrics` 200, `/status` and `/robot`
 401 anonymously and 200 after login, `/cameras/main/stream` `multipart/x-mixed-replace` with
 the first bytes arriving immediately (buffering off works).
+### Access control (2026-Dec-01) - done
+
+- Two roles (admin, operator) with admin-issued logins and a searchable username
+  picker; no self-registration.
+- The station machine watches without a login and may not administer or mint
+  tokens; every other caller logs in, including mobile.
+- Session rows are revocable, so a revocation is immediate; API tokens are
+  stored as SHA-256 and shown once.
+- Anonymous reads on data paths answer 401; administration page lists links,
+  accounts, live sessions (with IPs and timestamps) and tokens.
+- Verified live: station read 200, bad token 401, login -> session, token read
+  200, revoke token 401, revoke session 401; e2e 36 passed / 6 skipped.
+### LAN access over TLS (2026-Dec-01) - done
+
+- The console is private by default; install.cmd --lan issues a certificate
+  from the project's internal CA and exposes one TLS origin through the ingress.
+- The certificate carries the machine name plus every IPv4 address, so address
+  access verifies; clients import the CA once.
+- --no-lan removes the exposure; --rotate-tls re-issues without changing the
+  CA; console.cmd --lan prints the https links and forwards the controller.
+- Verified: https://<host>:8443/health 200, page 200, certificate SANs include
+  the LAN address; / is routed to the console container.

@@ -1005,3 +1005,44 @@ kubectl -n cogni-ns rollout restart deploy/console
 `install.ps1` and `k8s/scripts/build-images.sh` build and load all three images, and
 both restart `console` alongside `api`/`vision`/`camera`/`robot` so a rebuilt tag is
 actually served.
+## Access control and the database
+
+Two facts about this layer that are easy to get wrong:
+
+* \SESSION_TTL_SECONDS\ (default 43200) bounds a login. The cookie is a JWT, but
+  the *session row* is what matters: revoking it in the administration page
+  invalidates the cookie on its next use, which a self-contained token could
+  never do.
+* The accounts live in Postgres (\operators\, \sessions\, \pi_tokens\, migration
+  \1a2b3c4d5e6\). The login writes the session row and **commits before the
+  response leaves** - the request dependency commits on teardown, which happens
+  after the body is sent, and without the explicit commit the very next request
+  races it and reports an anonymous caller.
+
+Runs and migrations are unchanged: \install.cmd\ applies the overlays and runs
+the alembic Job, so a new table arrives with the next deployment.
+## The LAN ingress
+
+k8s/base/ingress.yaml routes **everything to the console Service**, not to the
+API. The console proxies the API paths itself on the same origin, which is what
+makes one TLS certificate, one cookie and one origin enough. Routing / to
+pi - what the file did before the console got its own container - serves the
+API image's bundled copy of the UI instead.
+
+The ingress is inert without a controller: an Ingress object with no
+ingressClassName implementation looks exactly like a working one in
+kubectl get. install.ps1 -Lan checks kubectl get ingressclass and warns.
+
+ingress-nginx terminates TLS from the industrial-cognition-tls Secret (made by
+scripts/tls-selfsigned.ps1), and the host in the manifest is rewritten to the
+machine name by install.ps1 -Lan through a patch **file** - kubectl patch -p
+with inline JSON is re-quoted by PowerShell and answered with "invalid JSON
+patch", which reads like a server error and is not one.
+### Two rules, one backend
+
+k8s/base/ingress.yaml carries a **named rule** (the certificate's subject) and an
+**empty catch-all rule** with the same backend. Without the catch-all, an operator
+who types the box's address gets the controller's default-backend 404 - the ingress
+only answers the host it was told about, and "it works on the machine name but not
+on the IP" is exactly that. Both rules point at console, because the console is
+the only origin.

@@ -11,11 +11,11 @@
     <div id="app">
       <header class="topbar">
         <div class="brand">
-          <span class="dot" :class="pipelineRunning ? 'ok' : 'warn'"></span>
+          <span class="dot" :class="pipelineRunning ? 'ok' : 'warn'" v-if="authenticated"></span>
           <strong>Industrial Cognition</strong>
           <span class="muted">Operator Console</span>
         </div>
-        <div class="status">
+        <div class="status" v-if="authenticated">
           <span :class="['pill', wsConnected ? 'ok' : 'warn']">
             websocket {{ wsConnected ? 'live' : 'offline' }}
           </span>
@@ -42,6 +42,14 @@
           </span>
           <span class="pill neutral">{{ resultFps.toFixed(1) }} results/s</span>
           <span class="pill neutral">frame {{ lastFrameNumber }}</span>
+          <span class="pill neutral" v-if="identity.username" :title="identity.role">
+            {{ identity.username }} · {{ identity.role }}
+          </span>
+          <span class="pill neutral" v-else-if="identity.station" title="the machine the system runs on">
+            station
+          </span>
+          <button class="ghost" v-if="identity.may_issue_tokens" @click="openModal('account')">my API tokens</button>
+          <button class="ghost" v-if="identity.may_administer" @click="view = 'admin'">administration</button>
           <button class="ghost" @click="signOut">sign out</button>
         </div>
       </header>
@@ -49,27 +57,50 @@
       <section class="login-gate" v-if="!authenticated">
         <div class="login-card">
           <h1>Industrial Cognition</h1>
-          <p class="muted">
-            Enter the deployment token. It is exchanged for a short-lived session cookie, the
-            same way Jupyter Lab works.
+          <p class="muted" v-if="status && status.bootstrap && status.station">
+            No account exists yet. Create the first administrator here; after that the
+            console on this machine is read-only and everything else needs a login.
           </p>
-          <form @submit.prevent="signIn">
-            <input
-              type="password"
-              v-model="tokenInput"
-              placeholder="AUTH_TOKEN"
-              autocomplete="current-password"
-              autofocus
-            />
-            <button class="primary" type="submit" :disabled="signingIn || !tokenInput">
-              {{ signingIn ? 'signing in…' : 'sign in' }}
+          <p class="muted" v-else>
+            Sign in with the username and password issued by an administrator.
+          </p>
+
+          <form v-if="status && status.bootstrap && status.station" @submit.prevent="bootstrapAdmin">
+            <input v-model="bootstrapForm.username" placeholder="administrator username" autocomplete="username" />
+            <input v-model="bootstrapForm.password" type="password" placeholder="password (8+ characters)" autocomplete="new-password" />
+            <button class="primary" type="submit" :disabled="busy || !bootstrapForm.username || !bootstrapForm.password">
+              {{ busy ? 'creating…' : 'create administrator' }}
             </button>
           </form>
+
+          <form v-else @submit.prevent="signInAccount">
+            <input
+              v-model="loginForm.username"
+              list="operator-names"
+              placeholder="username"
+              autocomplete="username"
+              autofocus
+              @input="searchOperators"
+            />
+            <datalist id="operator-names">
+              <option v-for="name in operatorNames" :key="name" :value="name"></option>
+            </datalist>
+            <input
+              v-model="loginForm.password"
+              type="password"
+              placeholder="password"
+              autocomplete="current-password"
+            />
+            <button class="primary" type="submit" :disabled="busy || !loginForm.username || !loginForm.password">
+              {{ busy ? 'signing in…' : 'sign in' }}
+            </button>
+          </form>
+          <p v-if="loginHint" class="muted small">{{ loginHint }}</p>
           <p v-if="message" :class="['message', messageKind]">{{ message }}</p>
         </div>
       </section>
 
-      <main class="board" v-if="authenticated">
+      <main class="board" v-if="authenticated && view === 'dashboard'">
         <section class="stage">
           <div class="stage-head">
             <label class="field inline">
@@ -345,14 +376,162 @@
         </div>
       </main>
 
+      <main class="admin-page" v-if="authenticated && view === 'admin'">
+        <section class="panel admin-wide">
+          <h3>Services</h3>
+          <p class="muted small">Opened in a new tab. A greyed row is not deployed in this cluster.</p>
+          <div class="link-grid">
+            <a
+              v-for="link in links"
+              :key="link.name"
+              :href="link.url"
+              target="_blank"
+              rel="noopener"
+              :class="['service-link', link.configured ? '' : 'service-link-off']"
+            >
+              <strong>{{ link.name }}</strong>
+              <span class="muted small">{{ link.url }}</span>
+            </a>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h3>Accounts</h3>
+          <div class="panel-actions">
+            <button class="primary" @click="openModal('new-operator')">new operator</button>
+            <button class="ghost" @click="loadAdmin">refresh</button>
+          </div>
+          <table class="table compact">
+            <thead><tr><th>username</th><th>role</th><th>created</th><th>last login</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="person in operators" :key="person.id">
+                <td>{{ person.username }}</td>
+                <td>{{ person.role }}</td>
+                <td>{{ shortTime(person.created_at) }}</td>
+                <td>{{ person.last_login_at ? shortTime(person.last_login_at) : 'never' }}</td>
+                <td>
+                  <button class="ghost tiny" :disabled="person.username === identity.username"
+                          @click="revokeOperator(person)">revoke</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel">
+          <h3>Live sessions</h3>
+          <table class="table compact">
+            <thead><tr><th>account</th><th>address</th><th>since</th><th>last seen</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="session in sessions" :key="session.id">
+                <td>{{ session.username }}</td>
+                <td :title="session.user_agent">{{ session.ip }}</td>
+                <td>{{ shortTime(session.created_at) }}</td>
+                <td>{{ shortTime(session.last_seen_at) }}</td>
+                <td><button class="ghost tiny" @click="revokeSession(session)">revoke</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="muted small" v-if="!sessions.length">nobody is signed in.</p>
+        </section>
+
+        <section class="panel">
+          <h3>API tokens</h3>
+          <table class="table compact">
+            <thead><tr><th>account</th><th>label</th><th>prefix</th><th>created</th><th>last used</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="token in tokens" :key="token.id">
+                <td>{{ token.username }}</td>
+                <td>{{ token.label }}</td>
+                <td><code>{{ token.prefix }}…</code></td>
+                <td>{{ shortTime(token.created_at) }}</td>
+                <td>{{ token.last_used_at ? shortTime(token.last_used_at) : 'never' }}</td>
+                <td><button class="ghost tiny" @click="revokeAnyToken(token)">revoke</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="muted small" v-if="!tokens.length">no token has been issued.</p>
+        </section>
+      </main>
+
       <div class="modal-backdrop" v-if="modal" @click.self="closeModal()">
         <section class="modal" :class="'modal-' + modal" role="dialog" aria-modal="true">
           <header class="modal-head">
             <h2 v-if="modal === 'task'">Cognition task</h2>
             <h2 v-else-if="modal === 'robot'">Robot link settings</h2>
+            <h2 v-else-if="modal === 'new-operator'">New operator</h2>
+            <h2 v-else-if="modal === 'account'">My API tokens</h2>
             <h2 v-else>All results</h2>
             <button class="ghost" @click="closeModal()">close</button>
           </header>
+
+          <div class="modal-body" v-if="modal === 'new-operator'">
+            <details class="help">
+              <summary>a login is issued, never self-registered</summary>
+              <p>
+                The person signs in with this username and password. Give the password to them out of
+                band; it is stored only as a PBKDF2 hash and cannot be read back.
+              </p>
+            </details>
+            <form @submit.prevent="createOperator">
+              <label class="field">
+                <span>username</span>
+                <input v-model="operatorForm.username" placeholder="e.g. anna" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>display name</span>
+                <input v-model="operatorForm.display_name" placeholder="Anna Petrova" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>password (8+ characters)</span>
+                <input v-model="operatorForm.password" type="password" autocomplete="new-password" />
+              </label>
+              <label class="field">
+                <span>role</span>
+                <select v-model="operatorForm.role">
+                  <option value="operator">operator — sees the dashboard</option>
+                  <option value="admin">admin — sees this page</option>
+                </select>
+              </label>
+              <div class="panel-actions">
+                <button class="primary" type="submit" :disabled="busy">create login</button>
+                <button class="ghost" type="button" @click="closeModal()">cancel</button>
+              </div>
+            </form>
+            <p v-if="message" :class="['message', messageKind]">{{ message }}</p>
+          </div>
+
+          <div class="modal-body" v-if="modal === 'account'">
+            <details class="help">
+              <summary>tokens are secrets, shown once</summary>
+              <p>
+                Use a token as <code>Authorization: Bearer &lt;token&gt;</code> or
+                <code>X-API-Key</code> against this API. Only its SHA-256 is stored, so it is shown
+                exactly once; revoke and re-issue if it leaks.
+              </p>
+            </details>
+            <form class="token-form" @submit.prevent="mintToken">
+              <input v-model="tokenForm.label" placeholder="label, e.g. conveyor PLC" maxlength="64" />
+              <input class="threshold" type="number" min="1" max="3650" v-model.number="tokenForm.expires_in_days" placeholder="days" />
+              <button class="primary" type="submit" :disabled="busy">create token</button>
+            </form>
+            <p v-if="newSecret" class="secret-box">
+              <strong>copy it now:</strong> <code>{{ newSecret }}</code>
+            </p>
+            <table class="table compact">
+              <thead><tr><th>label</th><th>prefix</th><th>created</th><th>last used</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="token in myTokens" :key="token.id">
+                  <td>{{ token.label }}</td>
+                  <td><code>{{ token.prefix }}…</code></td>
+                  <td>{{ shortTime(token.created_at) }}</td>
+                  <td>{{ token.last_used_at ? shortTime(token.last_used_at) : 'never' }}</td>
+                  <td><button class="ghost tiny" @click="revokeMyToken(token)">revoke</button></td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="muted small" v-if="!myTokens.length">you have no tokens.</p>
+          </div>
 
           <div class="modal-body" v-if="modal === 'task'">
             <details class="help">

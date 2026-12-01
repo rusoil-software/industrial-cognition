@@ -45,9 +45,9 @@ from fastapi import FastAPI, Response, status
 from fastapi.staticfiles import StaticFiles
 
 from src.api import runtime
+from src.api.accounts import accounts_router, admin_router
+from src.api.accounts.identity import identity_from_request
 from src.api.prompts.router import router as prompts_router
-from src.api.auth_routes import guard as auth_guard
-from src.api.auth_routes import router as auth_router
 from src.api.auth import get_settings as auth_settings
 from src.api.realtime import router as realtime_router
 from src.api.stream import router as stream_router
@@ -123,33 +123,30 @@ app.include_router(stream_router)
 app.include_router(cameras_router)
 app.include_router(robot_router)
 app.include_router(settings_router)
-app.include_router(auth_router)
+app.include_router(accounts_router)
+app.include_router(admin_router)
 
 
 @app.middleware("http")
 async def require_session(request, call_next):
-    """Guard every data endpoint unless a session is present.
+    """Guard every data endpoint with a real identity.
 
-    Public: /health (Kubernetes probes), /auth/* (how a session is obtained) and
-    the static console shell (which carries no cell data). Everything else -
-    cameras, frames, prompts, stats - needs the cookie, a bearer token or
-    ?token=. A middleware rather than per-route dependencies so that a route
-    added later is protected by default; forgetting a dependency is exactly how
-    an endpoint ends up public.
+    Three identities count as authenticated (`doc/access-control.md` §2): the
+    loopback station, a logged-in session cookie, and an API token. Anything
+    else - including a bare `?token=` on a data path - is anonymous and gets a
+    401. A middleware rather than per-route dependencies so that a route added
+    later is protected by default; forgetting a dependency is exactly how an
+    endpoint ends up public.
     """
     from src.api.auth import is_protected
     from fastapi.responses import JSONResponse
 
     if request.url.path.startswith("/ws"):
-        # WebSockets are not HTTP requests; the handler checks the session itself.
+        # WebSockets are not HTTP requests; the handler checks the identity itself.
         return await call_next(request)
     if is_protected(request.url.path):
-        try:
-            auth_guard(request)
-        except Exception:
-            return JSONResponse(
-                {"detail": "authentication required"}, status_code=401
-            )
+        if not identity_from_request(request).authenticated:
+            return JSONResponse({"detail": "authentication required"}, status_code=401)
     response = await call_next(request)
     if request.url.path.startswith("/ui"):
         # The console is shipped inside this image. Without this header a rebuilt

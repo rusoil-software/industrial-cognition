@@ -41,7 +41,12 @@ param(
     [int]$Days = 825,
     [string]$Namespace = "cogni-ns",
     [string]$SecretName = "industrial-cognition-tls",
-    [string]$Out = ""
+    [string]$Out = "",
+    #: Extra subjectAltName entries for callers that reach the ingress by address
+    #: rather than by name: a browser that typed https://192.168.1.20 verifies an
+    #: IP SAN, and a DNS entry does not satisfy it. Give plain addresses; this
+    #: prefixes them with IP: automatically.
+    [string[]]$ExtraIPs = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,13 +68,21 @@ try {
 
     # SANs cover the ingress host plus the in-cluster service names, so the same certificate
     # works for `curl https://api` from a pod and for the browser.
+    #: The name list is assembled from the parameters so an installation can be reached
+    #: by LAN address as well as by name; a certificate without the address fails
+    #: verification in the one case this feature exists for.
+    $sans = ""
+    foreach ($addr in $ExtraIPs) { if ($addr) { $sans += ",IP:$addr" } }
+
     $extension = @"
 basicConstraints = CA:FALSE
 keyUsage = digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:$HostName,DNS:*.$HostName,DNS:industrial-cognition,DNS:api,DNS:localhost,IP:127.0.0.1
+subjectAltName = DNS:$HostName,DNS:*.$HostName,DNS:industrial-cognition,DNS:api,DNS:localhost,IP:127.0.0.1$sans
 "@
     Set-Content -Path (Join-Path $work "server.ext") -Value $extension -Encoding ascii
+
+
 
     $subject = "/CN=$HostName/O=RusoilSoftware"
 

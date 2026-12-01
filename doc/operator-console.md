@@ -253,3 +253,87 @@ dashboard at `/` and proxies only the API prefixes, so a redirect to the API's l
 `/ui/` mount would 404; `LOGIN_REDIRECT` (set to `/` in the API Deployment) is what
 keeps the single-image fallback usable without teaching the console container to
 serve `/ui/`.
+
+## Access control
+
+The console is not one door any more. \/auth/status\ tells the page who is
+asking, and the page decides where to go:
+
+| identity | how it is recognised | what it sees |
+| --- | --- | --- |
+| **station** | the request comes from \127.0.0.1\/\::1\ (the machine the system runs on) | the dashboard, no login, no account |
+| **operator** | username + password, then a session cookie carrying \sid\ | the dashboard |
+| **admin** | the same, with \ole = admin\ | the administration page |
+
+The station is deliberately the weakest identity: it can watch and drive the
+robot, but it cannot create accounts and cannot mint API tokens - that is the
+whole reason a separate login exists. If the console is reached over the
+network, the first page is the login form; operators are issued a username and
+password by an administrator (there is no self-registration), and the form
+suggests existing usernames with a searchable picker.
+
+* **Administration page** - links to Prometheus, Grafana, Loki, RabbitMQ and the
+  object storage console (a row is greyed out until its \SERVICE_LINK_*\
+  variable names a URL); the accounts table with a \
+ew operator\ dialog; the
+  live sessions table (address and timestamps); the API tokens table. Every row
+  can be revoked, and revoking a session takes effect on the next request
+  because the guard re-reads the row.
+* **Operators** reach their own tokens through \my API tokens\ in the top bar -
+  the secret is shown once, because only its SHA-256 is stored.
+* **Machine callers** must present a token: an anonymous read on any data path
+  answers \401\. \Authorization: Bearer <token>\ and \X-API-Key\ both work, and
+  \?token=\ is accepted only where a header cannot be set (the WebSocket
+  handshake).
+
+The old deployment-token path is still accepted for the local console link
+(\GET /auth/login?token=<AUTH_TOKEN>\), but it establishes a *station* cookie:
+it cannot be used to become an administrator.
+## Reaching the console from another machine (TLS)
+
+By default the console is private: it is forwarded to 127.0.0.1 and nothing on
+the network can see it. Two flags change that, and both are decided at install
+time:
+
+```
+install.cmd --lan                 # issue a certificate, expose the console over HTTPS
+install.cmd --lan --rotate-tls    # re-issue it (new machine name, new address, expiry)
+install.cmd --no-lan              # take it back off the network
+console.cmd --lan                 # print/forward the https:// links instead of localhost
+```
+
+**What is exposed is one origin.** The ingress routes everything to the console
+container, which proxies the API on the same origin, so the browser sees exactly
+https://<box>/ - no second port, no CORS, and the session cookie belongs to one
+origin only.
+
+**The certificate is the deployment's own.** scripts/tls-selfsigned.ps1 mints an
+internal CA and a server certificate whose subject names cover the machine name,
+localhost, 127.0.0.1 and **every IPv4 address the box answers on**, so a
+browser that reaches it by address verifies it too. Import the CA once per client
+and the warnings stop:
+
+```
+kubectl -n cogni-ns get secret industrial-cognition-tls-ca --template='{{index .data "ca.crt"}}' | base64 -d > cogni-ca.crt
+```
+
+**Nothing is served over plain HTTP on the network.** The console container's
+plain listener on 8080 is reachable only through kubectl port-forward (the
+station) and by the readiness probe; the ingress sets ssl-redirect: "true", so
+an http:// request is answered with a redirect, not a page.
+
+**Prerequisite:** an ingress controller. install.cmd --lan checks for one and
+warns if it is missing:
+
+```
+minikube addons enable ingress      # once; the controller image is downloaded once
+```
+
+On the docker driver a NodePort is not reachable from the host, so
+console.cmd --lan forwards the controller itself on  .0.0.0:<port> - that
+forward *is* the LAN path on a single-machine deployment. Allow the port through
+the firewall for the profile you are on:
+
+```
+New-NetFirewallRule -DisplayName "cogni console" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private
+```

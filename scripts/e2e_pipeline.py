@@ -1,4 +1,4 @@
-# Copyright (c), The Rusoil Software Development Team. All rights reserved.
+﻿# Copyright (c), The Rusoil Software Development Team. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -129,40 +129,81 @@ def check_public_probes(run: Run, client: httpx.Client) -> None:
     )
 
 
-def check_auth_gate(run: Run, client: httpx.Client, token: str) -> Optional[httpx.Client]:
-    """Anonymous requests are refused, a wrong token is refused, the right one is not."""
-    anonymous = client.get("/cameras", timeout=10)
-    run.record(
-        "GET /cameras without a session -> 401",
-        anonymous.status_code == 401,
-        str(anonymous.status_code),
-    )
+def check_auth_gate(run: Run, client: httpx.Client, token: str, *, station: bool = False) -> Optional[httpx.Client]:
+    """Anonymous requests are refused, a wrong token is refused, the right one is not.
 
-    anonymous_write = client.put(
-        f"/cameras/{DEFAULT_CAMERA}/prompt",
-        json={"prompts": [{"label": "robot", "threshold": 0.3}]},
-        timeout=10,
-    )
-    run.record(
-        "PUT prompt without a session -> 401",
-        anonymous_write.status_code == 401,
-        str(anonymous_write.status_code),
-    )
+    ``station`` is true when this script runs *inside* the api pod: uvicorn then
+    sees the caller as 127.0.0.1, which the API deliberately treats as the
+    operator station and lets read without a cookie (`doc/access-control.md` §2).
+    The anonymous-read assertions are skipped rather than faked - run the suite
+    from another machine to exercise them.
+    """
+    if station:
+        run.skip(
+            "anonymous GET /cameras -> 401",
+            "running on the station: loopback reads are allowed by design",
+        )
+        run.skip(
+            "anonymous PUT prompt -> 401",
+            "running on the station: loopback writes are allowed by design",
+        )
+    else:
+        anonymous = client.get("/cameras", timeout=10)
+        run.record(
+            "GET /cameras without a session -> 401",
+            anonymous.status_code == 401,
+            str(anonymous.status_code),
+        )
 
-    wrong = client.post("/auth/login", json={"token": "not-the-token"}, timeout=10)
+        anonymous_write = client.put(
+            f"/cameras/{DEFAULT_CAMERA}/prompt",
+            json={"prompts": [{"label": "robot", "threshold": 0.3}]},
+            timeout=10,
+        )
+        run.record(
+            "PUT prompt without a session -> 401",
+            anonymous_write.status_code == 401,
+            str(anonymous_write.status_code),
+        )
+
+    wrong = client.post(
+        "/auth/login", json={"username": "nobody", "password": "not-the-password"}, timeout=10
+    )
     run.record(
-        "POST /auth/login with a wrong token -> 401",
+        "POST /auth/login with a wrong password -> 401",
         wrong.status_code == 401,
         str(wrong.status_code),
     )
+
+    if station:
+        run.skip(
+            "installation-token login -> 200",
+            "the station needs no cookie; run off the box to exercise the token door",
+        )
+        run.skip("session cookie is a JWT", "no cookie was issued to the station")
+        cameras = client.get("/cameras", timeout=10)
+        run.record(
+            "GET /cameras as the station -> 200",
+            cameras.status_code == 200,
+            cameras.text[:120],
+        )
+        identifiers = _camera_ids(_json_or_none(cameras))
+        run.record(
+            f"camera {DEFAULT_CAMERA!r} is registered",
+            DEFAULT_CAMERA in identifiers,
+            f"ids={identifiers}"[:160],
+        )
+        return client
 
     if not token:
         run.skip("session login", "no token supplied (AUTH_TOKEN / --token / IC_E2E_TOKEN)")
         return None
 
     session = httpx.Client(base_url=str(client.base_url), timeout=30)
-    login = session.post("/auth/login", json={"token": token}, timeout=10)
-    run.record("POST /auth/login -> 200", login.status_code == 200, login.text[:120])
+    #: The installation token still opens a short-lived station cookie, which is
+    #: what `console.ps1` prints as the Jupyter-style link.
+    login = session.get("/auth/login", params={"token": token}, timeout=10)
+    run.record("installation-token login -> 303", login.status_code in (200, 303), str(login.status_code))
 
     cookie = session.cookies.get("ic_session", "")
     run.record(
@@ -337,7 +378,7 @@ def check_vision_hop(run: Run, session: httpx.Client, status: Optional[dict[str,
 # ---------------------------------------------------------------------------
 
 
-def check_websocket(run: Run, base_url: str, cookie: str, detection_timeout: float) -> None:
+def check_websocket(run: Run, base_url: str, cookie: str, detection_timeout: float, *, station: bool = False) -> None:
     """The socket refuses an anonymous client and greets an authenticated one."""
     try:
         from websockets.sync.client import connect
@@ -347,12 +388,17 @@ def check_websocket(run: Run, base_url: str, cookie: str, detection_timeout: flo
 
     socket_url = _ws_url(base_url)
 
-    try:
-        with connect(socket_url, open_timeout=10) as socket:
-            socket.recv(timeout=5)
-        run.record("anonymous WebSocket is refused", False, "connected without a session")
-    except Exception as exc:  # noqa: BLE001 - the close is the expected outcome
-        run.record("anonymous WebSocket is refused", True, repr(exc)[:120])
+    if station:
+        #: The station socket is allowed by design; the refusal is only observable
+        #: from another machine.
+        run.skip("anonymous WebSocket is refused", "the station is allowed to stream")
+    else:
+        try:
+            with connect(socket_url, open_timeout=10) as socket:
+                socket.recv(timeout=5)
+            run.record("anonymous WebSocket is refused", False, "connected without a session")
+        except Exception as exc:  # noqa: BLE001 - the close is the expected outcome
+            run.record("anonymous WebSocket is refused", True, repr(exc)[:120])
 
     if not cookie:
         run.skip("authenticated WebSocket", "no session cookie")
@@ -665,7 +711,12 @@ def run_all(
     cookie = ""
     try:
         check_public_probes(run, client)
-        session = check_auth_gate(run, client, token)
+        #: The API calls a loopback caller the operator station; the anonymous-read
+        #: checks only mean something off the box (doc/access-control.md section 2).
+        station_caller = bool(
+            (_json_or_none(client.get("/auth/status", timeout=10)) or {}).get("station")
+        )
+        session = check_auth_gate(run, client, token, station=station_caller)
         if session is None:
             run.skip("camera, prompt and pipeline checks", "no session")
             return run
@@ -690,7 +741,7 @@ def run_all(
     if skip_detection:
         run.skip("WebSocket checks", "disabled with --skip-detection")
     else:
-        check_websocket(run, base_url, cookie, detection_timeout)
+        check_websocket(run, base_url, cookie, detection_timeout, station=station_caller)
 
     if skip_modbus:
         run.skip("Modbus leg", "disabled with --skip-modbus")
@@ -757,3 +808,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+
+

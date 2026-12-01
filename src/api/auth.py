@@ -76,19 +76,35 @@ COOKIE_NAME = "ic_session"
 PUBLIC_PATHS = frozenset(
     {
         "/health",
+        "/readyz",
         "/auth/login",
         "/auth/status",
+        "/auth/operators",
         "/docs",
         "/openapi.json",
         "/redoc",
         "/metrics",
+        # The console shell: a browser cannot reach a login form without it, and it
+        # carries no cell data. Every value on the page comes from a protected
+        # endpoint (`doc/access-control.md` §7).
+        "/index.html",
+        "/app.js",
+        "/styles.css",
     }
 )
 
 #: Everything under these prefixes needs a session. Listing *protected* prefixes rather
 #: than exempting individual paths means a newly added endpoint is protected by default,
 #: which is the safe direction for a mistake.
-PROTECTED_PREFIXES = ("/cameras", "/status", "/ws", "/robot", "/settings")
+PROTECTED_PREFIXES = (
+    "/cameras",
+    "/status",
+    "/ws",
+    "/robot",
+    "/settings",
+    "/account",
+    "/admin",
+)
 
 #: Pinned algorithm, also passed to PyJWT as the decode allow-list.
 ALGORITHM = "HS256"
@@ -104,6 +120,9 @@ def is_protected(path: str) -> bool:
     if path in PUBLIC_PATHS:
         return False
     if path == "/" or path.startswith("/auth") or path.startswith("/ui"):
+        return False
+    #: The console's shipped assets (Vue build, fonts). Same argument as `/app.js`.
+    if path.startswith("/vendor") or path == "/favicon.ico":
         return False
     return any(path.startswith(prefix) for prefix in PROTECTED_PREFIXES)
 
@@ -155,8 +174,14 @@ def encode_token(
     *,
     subject: str = "operator",
     issued_at: Optional[int] = None,
+    extra: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Create a signed session token.
+
+    ``extra`` carries the claims the account layer needs: ``sid`` for a login
+    session (so revocation is a database lookup) or ``station`` for the loopback
+    shortcut. They are plain claims, not trusted by themselves - the guard
+    re-reads the session row before honouring ``sid``.
 
     Raises:
         AuthError: when no signing secret is configured. Refusing to mint an unsigned
@@ -171,7 +196,9 @@ def encode_token(
     import jwt
 
     now = int(time.time()) if issued_at is None else issued_at
-    claims = {"sub": subject, "iat": now, "exp": now + settings.ttl_seconds}
+    claims: dict[str, Any] = {"sub": subject, "iat": now, "exp": now + settings.ttl_seconds}
+    if extra:
+        claims.update(dict(extra))
     return jwt.encode(claims, settings.jwt_secret, algorithm=ALGORITHM)
 
 

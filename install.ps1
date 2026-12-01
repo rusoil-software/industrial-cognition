@@ -80,7 +80,18 @@ param(
     [Alias("no-cache")][switch]$NoCache,
     [switch]$Offline,
     [string]$Gpus = "",
-    [Alias("no-console")][switch]$NoConsole
+    [Alias("no-console")][switch]$NoConsole,
+    #: Expose the console on the local network over TLS. Off by default: a console
+    #: that answers the plant's ethernet by accident is a decision, not a setting.
+    [switch]$Lan,
+    #: Name the certificate is issued for. Defaults to the machine name; clients
+    #: that reach the box by address are covered by the IP names in the SANs.
+    [string]$LanHost = "",
+    #: Remove the ingress instead of installing it (the switch that takes the
+    #: console back off the network without touching anything else).
+    [Alias("no-lan")][switch]$NoLan,
+    #: Re-issue the certificate (a new machine name, a new address, an expiry).
+    [switch]$RotateTls
 )
 
 # "Continue", not "Stop": under Stop, PowerShell 5.1 turns *any* stderr line from a native
@@ -116,6 +127,15 @@ function Ensure-Secrets {
     #>
     $target = Join-Path $RepoRoot "k8s/base/secrets.env"
     if (Test-Path $target) {
+        # A file from an older checkout may still carry the example token. Rotating
+        # it here is safe: it invalidates old token links, not the database.
+        $existing = Get-Content $target -Raw
+        if ($existing -match "AUTH_TOKEN=cogni-dev-console-token") {
+            $token = & $sha256Token
+            $existing = $existing -replace "AUTH_TOKEN=cogni-dev-console-token", "AUTH_TOKEN=$token"
+            [System.IO.File]::WriteAllText($target, $existing, (New-Object System.Text.UTF8Encoding($false)))
+            Warn "rotated the placeholder AUTH_TOKEN in k8s/base/secrets.env to a 64-hex value"
+        }
         Ok "k8s/base/secrets.env exists (left untouched)"
         return
     }
@@ -124,6 +144,15 @@ function Ensure-Secrets {
     if (-not (Test-Path $example)) { Fail "k8s/base/secrets.env.example is missing" }
 
     $random = { -join ((48..57) + (97..122) | Get-Random -Count 32 | ForEach-Object { [char]$_ }) }
+    # The installation token is what an operator pastes into the console, so it is
+    # a SHA-256-shaped 64 hex characters: long enough to be a real secret, short
+    # enough to be copied by hand, and clearly not a placeholder when it changes.
+    $sha256Token = {
+        $bytes = New-Object byte[] 32
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+        -join ($bytes | ForEach-Object { $_.ToString('x2') })
+    }
     # A Fernet key is 32 random bytes, urlsafe-base64 - not 32 random characters. The
     # vault rejects anything else, so it must be generated as bytes, not via $random.
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -139,6 +168,9 @@ function Ensure-Secrets {
             $key = $Matches[1]
             if ($key -eq 'CAMERA_CRED_KEY') {
                 "$key=$fernet"
+            }
+            elseif ($key -eq 'AUTH_TOKEN') {
+                "$key=$(& $sha256Token)"
             }
             # Keep identifiers stable (they appear in manifests); rotate every secret.
             elseif ($key -match '_(USER|DB|NAME|URL|KEY)$' -and $key -notmatch 'SECRET|PASS|TOKEN|COOKIE') {
@@ -300,6 +332,69 @@ Invoke-Checked "kubectl apply" {
 # --------------------------------------------------------------------------- #
 # 5. database (a Job, not exec: exec needs a scheduled pod and this must not)
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# TLS for the local network
+# --------------------------------------------------------------------------- #
+#
+# Two switches, one decision: `-Lan` puts the console on the network behind TLS,
+# `-NoLan` takes it back off. The certificate is generated here, once, from the
+# project's own internal CA (scripts/tls-selfsigned.ps1); re-running with
+# `-RotateTls` re-issues it without touching the CA, so clients that imported the
+# CA keep trusting the box.
+if ($NoLan) {
+    Step "removing the LAN ingress"
+    kubectl -n $Namespace delete ingress industrial-cognition --ignore-not-found | Out-Null
+} else {
+    if (-not $LanHost) { $LanHost = ($env:COMPUTERNAME).ToLower() }
+
+    if (-not $Lan) {
+        Warn "the console is reachable from this machine only (no -Lan)"
+    } else {
+        Step "TLS for the local network ($LanHost)"
+        $certificate = kubectl -n $Namespace get secret industrial-cognition-tls --ignore-not-found -o name
+        if (-not $certificate -or $RotateTls) {
+            # Every address the box answers on, minus loopback and the APIPA range:
+            # a browser that typed https://<address> verifies an IP SAN.
+            $addresses = @()
+            try {
+                $addresses = @(
+                    Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+                        Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+                        Select-Object -ExpandProperty IPAddress
+                )
+            } catch {
+                Warn "could not enumerate local addresses; the certificate covers $LanHost only"
+            }
+            & "$PSScriptRoot/scripts/tls-selfsigned.ps1" -HostName $LanHost -Namespace $Namespace -ExtraIPs $addresses
+            if ($LASTEXITCODE -ne 0) { Fail "the TLS certificate could not be created (see scripts/tls-selfsigned.ps1)" }
+        } else {
+            Ok "keeping the existing certificate (use -RotateTls to re-issue it)"
+        }
+
+        # The certificate is only half of it: an ingress with no controller is an
+        # object nothing routes traffic for, which looks exactly like "it worked".
+        $classes = kubectl get ingressclass -o name 2>$null
+        if (-not $classes) {
+            Warn "no ingress controller in the cluster: run 'minikube addons enable ingress' once"
+            Warn "(it downloads the controller image the first time; afterwards it works offline)"
+        }
+        # A patch file, not `-p`: PowerShell re-quotes JSON on the way to a native
+        # command line and kubectl then answers "invalid JSON patch", which reads
+        # like a server error and is not one.
+        $patchFile = Join-Path $env:TEMP "cogni-ingress-patch.json"
+        # Two rules: the machine name (what the certificate's subject says) and a
+        # catch-all with no host, so an operator who types the box's address gets
+        # the console instead of the controller's default-backend 404.
+        $rulePaths = '[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"console","port":{"name":"http"}}}}]'
+        $patchBody = '{"spec":{"rules":[' +
+            '{"host":"' + $LanHost + '","http":{"paths":' + $rulePaths + '}},' +
+            '{"http":{"paths":' + $rulePaths + '}}' +
+            '],"tls":[{"hosts":["' + $LanHost + '"],"secretName":"industrial-cognition-tls"}]}}'
+        [System.IO.File]::WriteAllText($patchFile, $patchBody, (New-Object System.Text.UTF8Encoding($false)))
+        kubectl -n $Namespace patch ingress industrial-cognition --type=merge --patch-file=$patchFile | Out-Null
+        if ($LASTEXITCODE -ne 0) { Warn "the ingress host could not be set to $LanHost" }
+    }
+}
 Step "running database migrations as a Job"
 $jobName = "alembic-migrate"
 kubectl -n $Namespace delete job $jobName --ignore-not-found --request-timeout=30s | Out-Null

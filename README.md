@@ -517,3 +517,40 @@ kubectl -n cogni-ns rollout restart deploy/console
 console reaches the API through the same origin, so no CORS or cookie configuration
 is involved. See `doc/operator-console.md` for the responsive behaviour and
 `doc/k8s.md` for the manifest.
+### Access control: who may see the plant
+
+The console has three identities, and `doc/access-control.md` is the contract:
+
+| Identity | How it is obtained | May watch | May administer |
+| --- | --- | --- | --- |
+| **station** | automatically, from the machine running the cluster (`127.0.0.1` / `::1`) | yes | no |
+| **operator** | username + password issued by an administrator | yes | no |
+| **admin** | username + password with the `admin` role | yes | yes |
+
+The station is deliberately the *weakest* identity: an unattended console on the
+plant floor may watch the line, but it cannot create accounts, mint API tokens or
+revoke anything. Those actions all require a real login, which is why the machine
+on the shop floor is not a single master key.
+
+Everywhere else on the network the first page is a login page. **No API is
+readable without an identity**: an anonymous request to `/cameras`, `/status`,
+`/robot` or `/settings` answers `401`, whether it comes from a browser or a
+script. A machine caller uses an API token:
+
+```bash
+curl -H "Authorization: Bearer ic_…" http://industrial-cognition.local:30080/status
+curl -H "X-API-Key: ic_…"            http://industrial-cognition.local:30080/status
+```
+
+Tokens are minted per account from **my API tokens** in the top bar, shown exactly
+once (only their SHA-256 is stored), and revoked from the same dialog or from the
+administrator page. The installation token printed by `console.ps1` still works as
+a shortcut URL, but it produces a **station** session - it never grants
+administration.
+
+First run: the console on the station shows a single "create administrator" form
+while no account exists (`POST /admin/bootstrap`, refused from anywhere else and
+refused once an account exists). After that, administrators open **administration**
+in the top bar: service links (Prometheus, Grafana, Loki, RabbitMQ, object
+storage), the account list with *revoke*, every live session with its address and
+last-seen time, and every API token.

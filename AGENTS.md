@@ -265,3 +265,44 @@ worker image carries `/app/models/owl2_model.onnx` and `/app/models/text_queries
 - The dashboard is a `100dvh` grid; only the rail may scroll. Breakpoints live at the
   end of `ui/styles.css`; verify layout changes with headless Edge screenshots at
   2560x1080 / 1920x1080 / 1280x1024 / 1024x768 / 390x844 rather than by eye.
+## Access control (2026-12-01)
+
+- Three identities: **station** (loopback), **operator**, **admin**. The station
+  is the weakest - watch and drive only. `src/api/accounts/identity.py` decides;
+  `doc/access-control.md` is the contract.
+- A credential always beats the station shortcut, and a *presented but invalid*
+  credential is anonymous, never a silent fallback to the station.
+- No data path answers anonymously: the middleware 401s unless
+  `identity_from_request(request).authenticated`. `/metrics` and the console
+  shell stay public on purpose.
+- Write the session/token row and `db.commit()` **before returning**, or the next
+  request races the dependency's teardown (this bit twice: login, and the e2e
+  prompt round-trip).
+- `scripts/e2e_pipeline.py` runs inside the api pod, so it is the station: the
+  anonymous-401 and socket-refusal checks skip there. Run it from another machine
+  to exercise them.
+## LAN exposure is one origin and one certificate (2026-12-01)
+
+- The ingress routes **everything to the console**, which proxies the API on the
+  same origin. Do not add an `api` path to it: two backends mean two cookies and
+  CORS on a single-box deployment.
+- `install.cmd --lan[:host]` / `--no-lan` / `--rotate-tls` is the switch. The
+  certificate (`scripts/tls-selfsigned.ps1`) covers the machine name **and every
+  IPv4 address**, because operators reach the box by address.
+- An Ingress with no controller is silently inert - `install.ps1` checks
+  `kubectl get ingressclass` and warns.
+- `kubectl patch -p` with inline JSON is re-quoted by PowerShell and rejected as
+  "invalid JSON patch"; write the body to --patch-file.
+## Login page (2026-12-01)
+
+- The header's status strip and `sign out` are `v-if="authenticated"`; the login
+  page shows only the brand, the card and the footer. Nothing on it should reveal
+  pipeline state to someone who has not signed in.
+- The card is sized from the viewport (`min(420px, calc(100vw - 32px))`) and `#app`
+  declares `grid-template-columns: minmax(0, 1fr)`. Without that column the shell's
+  implicit `auto` column is max-content and a phone clips the card - the shell must
+  never be sized by its widest child.
+- Headless Edge on this workstation reports a ~492 px CSS viewport for
+  `--window-size=390,844` (Windows display scaling), so a mobile screenshot always
+  shows a 420 px card cropped by a 390 px image. Trust the arithmetic, and check a
+  phone for real before calling a mobile layout broken.

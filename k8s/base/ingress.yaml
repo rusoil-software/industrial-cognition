@@ -1,80 +1,45 @@
-# Copyright (c), The Rusoil Software Development Team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#      http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
-# author : Konstantin Ustiuzhanin
-# date   : 2026-Oct-4
-# ==============================================================================
-#
-# North/south entry point for the MVM control panel and the robot telemetry
-# stream.
-#
-# The previous manifest declared a second `industrial-cognition-api` Service
-# inside this file, which collided with the one in deployment-api.yaml and
-# targeted port 8080 - a port nothing in the project listens on. There is now
-# exactly one `api` Service, created alongside its Deployment.
-#
-# WebSocket note: `/ws/detections` is long-lived and continuous, so proxy
-# buffering is disabled and the read timeout is raised to an hour. Without both
-# annotations nginx-ingress buffers the frames and the client sees 502s.
----
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: industrial-cognition
-  namespace: cogni-ns
   labels:
-    app.kubernetes.io/name: industrial-cognition
-    app.kubernetes.io/component: ingress
     app.kubernetes.io/part-of: industrial-cognition
   annotations:
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # One origin: everything goes to the console container, which proxies the API
+    # paths itself. Routing "/" to api instead serves the API image's own copy of
+    # the UI and puts the session cookie on a different host than the console.
     nginx.ingress.kubernetes.io/proxy-body-size: "64m"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # MJPEG through the console must not be buffered by the controller either.
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    # The WebSocket upgrade needs a 1.1 client and no connection pinning.
-    nginx.ingress.kubernetes.io/websocket-services: "api"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/websocket-services: "console"
 spec:
   ingressClassName: nginx
-  tls:
-    - hosts:
-        - mvm.example.com
-      secretName: industrial-cognition-tls
   rules:
-    - host: mvm.example.com
+    # The named rule is what the certificate's subject says; the empty one is the
+    # catch-all, so an operator who types the box's address gets the console too
+    # instead of the controller's 404. Both are the same backend on purpose.
+    - host: console.example.com
       http:
         paths:
-          # Longest prefix wins in nginx-ingress, so the WebSocket path is
-          # matched before the catch-all.
-          - path: /ws
-            pathType: Prefix
-            backend:
-              service:
-                name: api
-                port:
-                  name: http
-          - path: /health
-            pathType: Exact
-            backend:
-              service:
-                name: api
-                port:
-                  name: http
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: api
+                name: console
                 port:
                   name: http
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: console
+                port:
+                  name: http
+  tls:
+    - hosts:
+        - console.example.com
+      secretName: industrial-cognition-tls

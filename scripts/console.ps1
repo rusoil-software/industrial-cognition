@@ -75,6 +75,10 @@ param(
     [Alias("print-only")][switch]$PrintOnly,
     [Alias("no-browser")][switch]$NoBrowser,
     [Alias("no-restore")][switch]$NoRestore,
+    #: Forward the LAN ingress instead of the console Service, so the link printed
+    #: is the https:// one an operator on another machine would use. Needs the
+    #: ingress controller (`install.cmd -Lan` checks for it).
+    [switch]$Lan,
     [int]$TimeoutSeconds = 180
 )
 
@@ -131,6 +135,8 @@ function kubectl {
         $global:LASTEXITCODE = $LASTEXITCODE
         return $output
     } finally {
+    # The probe trusted a self-signed certificate for its own lifetime only.
+    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $null
         $ErrorActionPreference = $previous
     }
 }
@@ -269,6 +275,66 @@ function Get-ReadyEndpointAddresses {
     return $addresses
 }
 
+function Get-LanAddresses {
+    <#
+        Every address an operator on the network could reach this box by. Loopback
+        first (the station), then each IPv4 address the machine answers on - the
+        same list the certificate's IP names cover, so a browser that reaches it by
+        address verifies the certificate once the CA is imported.
+    #>
+    $addresses = @("127.0.0.1")
+    try {
+        $found = @(
+            Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+                Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+                Select-Object -ExpandProperty IPAddress
+        )
+        foreach ($address in $found) {
+            if ($addresses -notcontains $address) { $addresses += $address }
+        }
+    } catch {
+        Write-Warn "could not enumerate local addresses: $($_.Exception.Message)"
+    }
+    return $addresses
+}
+
+function Test-HttpsReady {
+    <#
+        True when the URI answers HTTP 200 over TLS.
+
+        TcpClient + SslStream, not Invoke-WebRequest: Windows PowerShell 5.1
+        has no -SkipCertificateCheck (that arrived in 6.0) and does not honour
+        a ServicePointManager callback for every request, so a self-signed
+        certificate turns the probe into a 60 s timeout that reads like an
+        outage. The only question here is "is TLS serving yet"; the
+        certificate is a decision the operator settles once by importing the CA.
+    #>
+    param([string]$Uri)
+    $client = $null
+    $stream = $null
+    try {
+        $u = [uri]$Uri
+        $client = New-Object System.Net.Sockets.TcpClient
+        $client.Connect($u.Host, $u.Port)
+        $trustAny = [System.Net.Security.RemoteCertificateValidationCallback] { param($s, $c, $ch, $e) $true }
+        $stream = New-Object System.Net.Security.SslStream($client.GetStream(), $false, $trustAny)
+        $stream.AuthenticateAsClient($u.Host)
+        $request = "GET $($u.PathAndQuery) HTTP/1.1" + "`r`nHost: $($u.Host)" + "`r`nConnection: close`r`n`r`n"
+        $bytes = [Text.Encoding]::ASCII.GetBytes($request)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $reader = New-Object System.IO.StreamReader($stream)
+        $status = $reader.ReadLine()
+        $reader.Dispose()
+        return ($status -match ' 200')
+    } catch {
+        return $false
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        if ($client) { $client.Close() }
+    }
+}
+
 function Find-FreePort {
     <#
         First free local port at or after $Preferred.
@@ -339,7 +405,16 @@ Test-Cluster
 $token = Get-ConsoleToken
 
 if ($PrintOnly) {
-    Write-Output "http://127.0.0.1:$Port/auth/login?token=$([uri]::EscapeDataString($token))"
+    if ($Lan) {
+        # A network operator gets the login page, never the station's token link:
+        # the installation token is exchanged for a station cookie from loopback
+        # only, so printing it here would hand out a URL that cannot work.
+        foreach ($address in Get-LanAddresses) {
+            Write-Output "https://${address}:$Port/"
+        }
+    } else {
+        Write-Output "http://127.0.0.1:$Port/auth/login?token=$([uri]::EscapeDataString($token))"
+    }
     exit 0
 }
 
@@ -352,18 +427,37 @@ $Port = Find-FreePort -Preferred $Port
 if ($Port -ne $requested) {
     Write-Warn "port $requested is busy; using $Port instead"
 }
-$url = "http://127.0.0.1:$Port/auth/login?token=$([uri]::EscapeDataString($token))"
+# The scheme follows the forward: under -Lan the controller listens on 443, so a
+# plain http:// link is answered with "400 Bad Request - the plain HTTP request
+# was sent to an HTTPS port", which reads like the console is broken.
+$scheme = if ($Lan) { "https" } else { "http" }
+$url = "${scheme}://127.0.0.1:$Port/auth/login?token=$([uri]::EscapeDataString($token))"
 # The console image serves the dashboard at "/" and proxies the API paths, so the
 # operator-facing URL has no path of its own. ("/ui/" was the API-mounted static
 # directory before the console became a container; forwarding svc/console to
 # 127.0.0.1:$Port/ui/ would 404 against nginx.)
-$console = "http://127.0.0.1:$Port/"
+$console = "${scheme}://127.0.0.1:$Port/"
 
-Write-Step "forwarding $Namespace/$Service to 127.0.0.1:$Port"
+if ($Lan) {
+    Write-Step "forwarding the ingress controller on 0.0.0.0:$Port (TLS) - the certificate ends here"
+} else {
+    Write-Step "forwarding $Namespace/$Service to 127.0.0.1:$Port"
+}
 $logOut = Join-Path ([IO.Path]::GetTempPath()) "cogni-portforward.out"
 $logErr = Join-Path ([IO.Path]::GetTempPath()) "cogni-portforward.err"
+# -Lan forwards the ingress controller rather than the console Service: the
+# controller is what terminates TLS, so the link printed below is the same one an
+# operator on another machine opens. Bound to 127.0.0.1 by default; with -Lan it
+# listens on every interface, which is the point.
+if ($Lan) {
+    $target = @("-n", "ingress-nginx", "port-forward", "--address", "0.0.0.0", "svc/ingress-nginx-controller", "${Port}:443")
+    $probe = "https://127.0.0.1:$Port/health"
+} else {
+    $target = @("-n", $Namespace, "port-forward", "svc/$Service", "${Port}:80")
+    $probe = "http://127.0.0.1:$Port/health"
+}
 $forward = Start-Process -FilePath "kubectl" `
-    -ArgumentList @("-n", $Namespace, "port-forward", "svc/$Service", "${Port}:80") `
+    -ArgumentList $target `
     -RedirectStandardOutput $logOut -RedirectStandardError $logErr `
     -NoNewWindow -PassThru
 
@@ -376,29 +470,51 @@ try {
             Fail "port-forward exited unexpectedly: $err"
         }
         try {
-            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" `
-                -TimeoutSec 3 -UseBasicParsing
-            if ($response.StatusCode -eq 200) {
-                $ready = $true
-                break
+            $ready = if ($Lan) {
+                Test-HttpsReady -Uri $probe
+            } else {
+                (Invoke-WebRequest -Uri $probe -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop).StatusCode -eq 200
             }
+            if ($ready) { break }
+            Start-Sleep -Milliseconds 500
         } catch {
             Start-Sleep -Milliseconds 500
         }
     }
     if (-not $ready) {
-        Fail "the API did not answer on 127.0.0.1:$Port within 60s."
+        $where = if ($Lan) { "the TLS listener on 127.0.0.1:$Port (ingress controller)" } else { "the API on 127.0.0.1:$Port" }
+        $hint = if ($Lan) { " Is the ingress controller running? install.cmd -Lan checks for one." } else { "" }
+        Fail "$where did not answer within 60s.$hint"
     }
 
     Write-Host ""
     Write-Host "  Console is up." -ForegroundColor Green
     Write-Host ""
-    Write-Host "    $url"
-    Write-Host ""
-    Write-Host "  The token in that URL is exchanged for a session cookie and you are"
-    Write-Host "  redirected to $console . After that the browser stays signed in."
-    Write-Host ""
-    Write-Host "  Token: $token" -ForegroundColor DarkGray
+    if ($Lan) {
+        # Two audiences, two links. The network opens the login page; the token
+        # link below it only works from this machine (loopback is the station).
+        foreach ($address in Get-LanAddresses) {
+            Write-Host "    https://${address}:$Port/"
+        }
+        Write-Host ""
+        Write-Host "  Share one of those with the network: they land on the login page."
+        Write-Host "  This machine gets in without one:" -ForegroundColor DarkGray
+        Write-Host "    $url" -ForegroundColor DarkGray
+        Write-Host ""
+        Write-Host "  Token: $token" -ForegroundColor DarkGray
+        Write-Host ""
+        Write-Host "  The certificate is signed by this deployment's own CA. Import it once" -ForegroundColor DarkGray
+        Write-Host "  to drop the browser warning:" -ForegroundColor DarkGray
+        Write-Host "    kubectl -n $Namespace get secret industrial-cognition-tls-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > cogni-ca.crt" -ForegroundColor DarkGray
+    } else {
+        Write-Host "    $url"
+        Write-Host ""
+        Write-Host "  The token in that URL is exchanged for a session cookie and you are"
+        Write-Host "  redirected to $console . After that the browser stays signed in."
+        Write-Host ""
+        Write-Host "  Token: $token" -ForegroundColor DarkGray
+    }
+
     Write-Host "  Press Ctrl-C to stop the forward." -ForegroundColor DarkGray
     Write-Host ""
 
